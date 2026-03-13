@@ -1,12 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:connectivity_plus/connectivity_plus.dart'; // for offline check
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:uuid/uuid.dart';
+import 'package:path/path.dart' as p;
 
 import '../services/supabase_service.dart';
-import 'home_page.dart'; // if needed for navigation
+import 'home_page.dart'; // if needed
 
-// Helper: Check internet (reuse from before)
 Future<bool> isConnected() async {
   try {
     final result = await Connectivity().checkConnectivity();
@@ -17,7 +20,7 @@ Future<bool> isConnected() async {
 }
 
 class ProfilePage extends StatefulWidget {
-  final String? currentUserId; // ← Changed to nullable (guest support)
+  final String? currentUserId;
 
   const ProfilePage({Key? key, this.currentUserId}) : super(key: key);
 
@@ -28,17 +31,21 @@ class ProfilePage extends StatefulWidget {
 class _ProfilePageState extends State<ProfilePage> {
   final SupabaseService _service = SupabaseService();
   final supabase = Supabase.instance.client;
+  final ImagePicker _picker = ImagePicker();
+  final _uuid = const Uuid();
 
   String _userName = 'Loading...';
   String _userEmail = 'Loading...';
   int _visitedCount = 0;
   bool _isLoading = true;
+  bool _isUploading = false;
+
+  String? _avatarUrl;
 
   @override
   void initState() {
     super.initState();
 
-    // Guest check - skip loading
     if (widget.currentUserId == null) {
       setState(() {
         _userName = 'Guest';
@@ -47,29 +54,14 @@ class _ProfilePageState extends State<ProfilePage> {
         _isLoading = false;
       });
     } else {
-      _fetchUserData();
+      _loadProfile();
     }
   }
 
-  Future<void> _fetchUserData() async {
+  Future<void> _loadProfile() async {
     if (widget.currentUserId == null || !mounted) return;
 
     setState(() => _isLoading = true);
-
-    // Check internet first
-    if (!await isConnected()) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content:
-                Text("No internet connection. Profile data may be outdated."),
-            duration: Duration(seconds: 5),
-          ),
-        );
-      }
-      setState(() => _isLoading = false);
-      return;
-    }
 
     try {
       final user = supabase.auth.currentUser;
@@ -82,15 +74,33 @@ class _ProfilePageState extends State<ProfilePage> {
         return;
       }
 
-      // Fetch profile
-      final profileResponse = await supabase
-          .from('users')
-          .select('full_name, email')
+      print('Loading profile for authenticated user ID: ${user.id}');
+
+      // 1. Ensure profile row exists (create if missing)
+      final existing = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      if (existing == null) {
+        await supabase.from('profiles').insert({
+          'id': user.id,
+          'full_name': user.email?.split('@')[0] ?? 'New User',
+          'created_at': DateTime.now().toUtc().toIso8601String(),
+        });
+        print('Created new profile row for user ${user.id}');
+      }
+
+      // 2. Fetch profile data
+      final profile = await supabase
+          .from('profiles')
+          .select('full_name, avatar_url')
           .eq('id', user.id)
           .maybeSingle()
           .timeout(const Duration(seconds: 8));
 
-      // Count visited places
+      // 3. Count visited places
       final countResult = await supabase
           .from('travel_history')
           .select('count')
@@ -100,19 +110,27 @@ class _ProfilePageState extends State<ProfilePage> {
 
       if (mounted) {
         setState(() {
-          final profile = profileResponse ?? {};
-          _userName = profile['full_name'] ?? 'User';
-          _userEmail = user.email ?? profile['email'] ?? 'No email';
+          _userName =
+              profile?['full_name'] ?? user.email?.split('@')[0] ?? 'User';
+          _userEmail = user.email ?? 'No email';
           _visitedCount = countResult.count ?? 0;
+
+          final url = profile?['avatar_url'] as String?;
+          _avatarUrl = (url != null && url.isNotEmpty) ? url : null;
+
+          print(_avatarUrl == null
+              ? 'No avatar_url found in profiles table'
+              : 'Avatar URL loaded successfully: $_avatarUrl');
+
           _isLoading = false;
         });
       }
     } catch (e) {
-      debugPrint('Profile fetch error: $e');
+      debugPrint('Profile load error: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("Couldn't load profile right now. Try again later."),
+          SnackBar(
+            content: Text("Couldn't load profile right now."),
             backgroundColor: Colors.red,
           ),
         );
@@ -121,8 +139,119 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
+  Future<void> _pickAndUploadAvatar() async {
+    if (widget.currentUserId == null) return;
+
+    final currentUser = supabase.auth.currentUser;
+    if (currentUser == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Please log in first'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+
+    print('=== DEBUG AVATAR UPLOAD START ===');
+    print('Authenticated user ID: ${currentUser.id}');
+    print('Current time: ${DateTime.now()}');
+
+    final XFile? pickedFile = await showModalBottomSheet<XFile?>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt, color: Color(0xFF1565FF)),
+              title: const Text('Take Photo'),
+              onTap: () async {
+                final file = await _picker.pickImage(
+                  source: ImageSource.camera,
+                  imageQuality: 85,
+                );
+                if (ctx.mounted) Navigator.pop(ctx, file);
+              },
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.photo_library, color: Color(0xFF1565FF)),
+              title: const Text('Choose from Gallery'),
+              onTap: () async {
+                final file = await _picker.pickImage(
+                  source: ImageSource.gallery,
+                  imageQuality: 85,
+                );
+                if (ctx.mounted) Navigator.pop(ctx, file);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (pickedFile == null) {
+      print('No photo selected');
+      return;
+    }
+
+    setState(() => _isUploading = true);
+
+    try {
+      final userId = currentUser.id;
+      final fileExt = p.extension(pickedFile.path);
+      final fileName = '${_uuid.v4()}$fileExt';
+      final storagePath = 'avatars/$userId/$fileName';
+
+      print('Uploading to bucket: avatars');
+      print('Full upload path: $storagePath');
+
+      await supabase.storage
+          .from('avatars')
+          .upload(storagePath, File(pickedFile.path));
+
+      final publicUrl =
+          supabase.storage.from('avatars').getPublicUrl(storagePath);
+      print('Upload successful. Public URL: $publicUrl');
+
+      // Save to profiles table
+      await supabase
+          .from('profiles')
+          .update({'avatar_url': publicUrl}).eq('id', userId);
+
+      print('Avatar URL saved to profiles table successfully');
+
+      if (mounted) {
+        setState(() {
+          _avatarUrl = publicUrl;
+        });
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Profile picture updated and saved!'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Avatar upload error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to upload picture: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isUploading = false);
+    }
+  }
+
   Future<void> _onRefresh() async {
-    await _fetchUserData();
+    await _loadProfile();
   }
 
   void _showEditProfileDialog() {
@@ -146,16 +275,14 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
             const SizedBox(height: 16),
             const Text(
-              'More preferences and avatar support coming soon...',
-              style: TextStyle(color: Colors.grey, fontSize: 13),
+              'Avatar support is active!',
+              style: TextStyle(color: Colors.green, fontSize: 13),
             ),
           ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text("Cancel"),
-          ),
+              onPressed: () => Navigator.pop(ctx), child: const Text("Cancel")),
           ElevatedButton(
             onPressed: () async {
               final newName = nameController.text.trim();
@@ -164,7 +291,7 @@ class _ProfilePageState extends State<ProfilePage> {
               try {
                 final user = supabase.auth.currentUser;
                 await supabase
-                    .from('users')
+                    .from('profiles')
                     .update({'full_name': newName}).eq('id', user!.id);
 
                 if (mounted) {
@@ -181,7 +308,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
-                      content: Text("Couldn't update name. Try again."),
+                      content: Text("Couldn't update name."),
                       backgroundColor: Colors.red,
                     ),
                   );
@@ -203,28 +330,23 @@ class _ProfilePageState extends State<ProfilePage> {
         content: const Text("Are you sure you want to log out?"),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text("Cancel"),
-          ),
+              onPressed: () => Navigator.pop(context),
+              child: const Text("Cancel")),
           TextButton(
             onPressed: () async {
-              Navigator.pop(context); // close dialog
+              Navigator.pop(context);
               try {
                 await supabase.auth.signOut();
                 if (mounted) {
                   Navigator.pushNamedAndRemoveUntil(
-                    context,
-                    '/', // back to onboarding
-                    (route) => false,
-                  );
+                      context, '/', (route) => false);
                 }
               } catch (e) {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
-                      content: Text("Logout failed. Try again."),
-                      backgroundColor: Colors.red,
-                    ),
+                        content: Text("Logout failed."),
+                        backgroundColor: Colors.red),
                   );
                 }
               }
@@ -238,7 +360,6 @@ class _ProfilePageState extends State<ProfilePage> {
 
   @override
   Widget build(BuildContext context) {
-    // Guest mode: friendly sign-in screen
     if (widget.currentUserId == null) {
       return Scaffold(
         backgroundColor: const Color(0xFFF4F7FE),
@@ -254,15 +375,14 @@ class _ProfilePageState extends State<ProfilePage> {
                 const Text(
                   "Welcome, Traveler!",
                   style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF1565FF),
-                  ),
+                      fontSize: 24,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF1565FF)),
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 16),
                 const Text(
-                  "Sign in to access your profile, view your visited places, update your name, and save your travel preferences.",
+                  "Sign in to access your profile, view visited places, update name, and upload avatar.",
                   style: TextStyle(fontSize: 16, color: Colors.grey),
                   textAlign: TextAlign.center,
                 ),
@@ -282,9 +402,8 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
                 const SizedBox(height: 16),
                 TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text("Continue browsing as guest"),
-                ),
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text("Continue as guest")),
               ],
             ),
           ),
@@ -292,7 +411,6 @@ class _ProfilePageState extends State<ProfilePage> {
       );
     }
 
-    // Logged-in user UI
     return Scaffold(
       backgroundColor: const Color(0xFFF4F7FE),
       body: RefreshIndicator(
@@ -303,13 +421,13 @@ class _ProfilePageState extends State<ProfilePage> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 child: Column(
                   children: [
-                    // Header with gradient
+                    // Header with avatar
                     Stack(
                       clipBehavior: Clip.none,
                       children: [
                         Container(
                           width: double.infinity,
-                          padding: const EdgeInsets.only(bottom: 60),
+                          padding: const EdgeInsets.only(bottom: 80),
                           decoration: const BoxDecoration(
                             gradient: LinearGradient(
                               begin: Alignment.topLeft,
@@ -325,37 +443,84 @@ class _ProfilePageState extends State<ProfilePage> {
                             child: Padding(
                               padding:
                                   const EdgeInsets.fromLTRB(20, 20, 20, 40),
-                              child: Row(
+                              child: Column(
                                 children: [
-                                  CircleAvatar(
-                                    radius: 35,
-                                    backgroundColor: Colors.grey[200],
-                                    child: const Icon(Icons.person,
-                                        size: 40, color: Color(0xFF651FFF)),
-                                  ),
-                                  const SizedBox(width: 15),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                                  GestureDetector(
+                                    onTap: _pickAndUploadAvatar,
+                                    child: Stack(
+                                      alignment: Alignment.bottomRight,
                                       children: [
-                                        Text(
-                                          _userName,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 20,
-                                            fontWeight: FontWeight.bold,
-                                          ),
+                                        CircleAvatar(
+                                          radius: 50,
+                                          backgroundColor: Colors.white,
+                                          child: _isUploading
+                                              ? const SizedBox(
+                                                  width: 40,
+                                                  height: 40,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                          strokeWidth: 3),
+                                                )
+                                              : _avatarUrl != null
+                                                  ? ClipOval(
+                                                      child: Image.network(
+                                                        _avatarUrl!,
+                                                        width: 94,
+                                                        height: 94,
+                                                        fit: BoxFit.cover,
+                                                        loadingBuilder: (context,
+                                                            child,
+                                                            loadingProgress) {
+                                                          if (loadingProgress ==
+                                                              null)
+                                                            return child;
+                                                          return const CircularProgressIndicator();
+                                                        },
+                                                        errorBuilder: (context,
+                                                            error, stackTrace) {
+                                                          return const Icon(
+                                                              Icons.person,
+                                                              size: 60,
+                                                              color: Color(
+                                                                  0xFF651FFF));
+                                                        },
+                                                      ),
+                                                    )
+                                                  : const Icon(Icons.person,
+                                                      size: 60,
+                                                      color: Color(0xFF651FFF)),
                                         ),
-                                        Text(
-                                          _userEmail,
-                                          style: const TextStyle(
-                                            color: Colors.white70,
-                                            fontSize: 14,
+                                        Positioned(
+                                          bottom: 0,
+                                          right: 0,
+                                          child: Container(
+                                            padding: const EdgeInsets.all(6),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFF1565FF),
+                                              shape: BoxShape.circle,
+                                              border: Border.all(
+                                                  color: Colors.white,
+                                                  width: 2),
+                                            ),
+                                            child: const Icon(Icons.camera_alt,
+                                                color: Colors.white, size: 18),
                                           ),
                                         ),
                                       ],
                                     ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    _userName,
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 22,
+                                        fontWeight: FontWeight.bold),
+                                  ),
+                                  Text(
+                                    _userEmail,
+                                    style: const TextStyle(
+                                        color: Colors.white70, fontSize: 14),
                                   ),
                                 ],
                               ),
@@ -363,7 +528,7 @@ class _ProfilePageState extends State<ProfilePage> {
                           ),
                         ),
 
-                        // Floating stats
+                        // Floating stats card
                         Positioned(
                           bottom: -40,
                           left: 20,
@@ -375,10 +540,9 @@ class _ProfilePageState extends State<ProfilePage> {
                               borderRadius: BorderRadius.circular(20),
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.black.withOpacity(0.1),
-                                  blurRadius: 20,
-                                  offset: const Offset(0, 10),
-                                ),
+                                    color: Colors.black.withOpacity(0.1),
+                                    blurRadius: 20,
+                                    offset: const Offset(0, 10)),
                               ],
                             ),
                             child: Row(
@@ -404,13 +568,14 @@ class _ProfilePageState extends State<ProfilePage> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 60),
+                    const SizedBox(height: 70),
 
+                    // Main content with stats, preferences, and settings
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 20),
                       child: Column(
                         children: [
-                          // Stats section (optional duplicate)
+                          // Stats section
                           Container(
                             width: double.infinity,
                             padding: const EdgeInsets.all(20),
@@ -420,10 +585,9 @@ class _ProfilePageState extends State<ProfilePage> {
                               borderRadius: BorderRadius.circular(20),
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.grey.withOpacity(0.05),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 4),
-                                ),
+                                    color: Colors.grey.withOpacity(0.05),
+                                    blurRadius: 10,
+                                    offset: const Offset(0, 4)),
                               ],
                             ),
                             child: Column(
@@ -431,10 +595,9 @@ class _ProfilePageState extends State<ProfilePage> {
                                 const Text(
                                   'Your Stats',
                                   style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF1B2559),
-                                  ),
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF1B2559)),
                                 ),
                                 const SizedBox(height: 16),
                                 Row(
@@ -456,7 +619,7 @@ class _ProfilePageState extends State<ProfilePage> {
                             ),
                           ),
 
-                          // Preferences placeholder
+                          // Travel Preferences section
                           Container(
                             width: double.infinity,
                             padding: const EdgeInsets.all(20),
@@ -465,10 +628,9 @@ class _ProfilePageState extends State<ProfilePage> {
                               borderRadius: BorderRadius.circular(20),
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.grey.withOpacity(0.05),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 4),
-                                ),
+                                    color: Colors.grey.withOpacity(0.05),
+                                    blurRadius: 10,
+                                    offset: const Offset(0, 4)),
                               ],
                             ),
                             child: Column(
@@ -482,10 +644,9 @@ class _ProfilePageState extends State<ProfilePage> {
                                     Text(
                                       'Travel Preferences',
                                       style: TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.bold,
-                                        color: Color(0xFF1B2559),
-                                      ),
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.bold,
+                                          color: Color(0xFF1B2559)),
                                     ),
                                   ],
                                 ),
@@ -510,17 +671,16 @@ class _ProfilePageState extends State<ProfilePage> {
                           ),
                           const SizedBox(height: 20),
 
-                          // Settings list
+                          // Settings list with Log Out
                           Container(
                             decoration: BoxDecoration(
                               color: Colors.white,
                               borderRadius: BorderRadius.circular(20),
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.grey.withOpacity(0.05),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 4),
-                                ),
+                                    color: Colors.grey.withOpacity(0.05),
+                                    blurRadius: 10,
+                                    offset: const Offset(0, 4)),
                               ],
                             ),
                             child: Column(
@@ -535,10 +695,9 @@ class _ProfilePageState extends State<ProfilePage> {
                                       Text(
                                         'Settings',
                                         style: TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                          color: Color(0xFF1B2559),
-                                        ),
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.bold,
+                                            color: Color(0xFF1B2559)),
                                       ),
                                     ],
                                   ),
@@ -553,13 +712,25 @@ class _ProfilePageState extends State<ProfilePage> {
                                 _buildSettingsItem(
                                   Icons.favorite_border,
                                   'Manage Preferences',
-                                  onTap: () {},
+                                  onTap: () {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                          content: Text(
+                                              'Preferences feature coming soon!')),
+                                    );
+                                  },
                                 ),
                                 const Divider(height: 1),
                                 _buildSettingsItem(
                                   Icons.location_on,
                                   'Location Settings',
-                                  onTap: () {},
+                                  onTap: () {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                          content: Text(
+                                              'Location settings coming soon!')),
+                                    );
+                                  },
                                 ),
                                 const Divider(height: 1),
                                 _buildSettingsItem(
@@ -588,24 +759,16 @@ class _ProfilePageState extends State<ProfilePage> {
         Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: color.withOpacity(0.1),
-            shape: BoxShape.circle,
-          ),
+              color: color.withOpacity(0.1), shape: BoxShape.circle),
           child: Icon(icon, color: color, size: 20),
         ),
         const SizedBox(height: 6),
-        Text(
-          value,
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 16,
-            color: Color(0xFF1B2559),
-          ),
-        ),
-        Text(
-          label,
-          style: TextStyle(color: Colors.grey[500], fontSize: 11),
-        ),
+        Text(value,
+            style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 16,
+                color: Color(0xFF1B2559))),
+        Text(label, style: TextStyle(color: Colors.grey[500], fontSize: 11)),
       ],
     );
   }
@@ -616,20 +779,15 @@ class _ProfilePageState extends State<ProfilePage> {
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
       leading: Container(
         padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: Colors.grey[100],
-          shape: BoxShape.circle,
-        ),
+        decoration:
+            BoxDecoration(color: Colors.grey[100], shape: BoxShape.circle),
         child: Icon(icon, color: Colors.grey[700], size: 20),
       ),
-      title: Text(
-        title,
-        style: TextStyle(
-          color: Colors.grey[800],
-          fontWeight: FontWeight.w600,
-          fontSize: 15,
-        ),
-      ),
+      title: Text(title,
+          style: TextStyle(
+              color: Colors.grey[800],
+              fontWeight: FontWeight.w600,
+              fontSize: 15)),
       trailing:
           Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey[400]),
       onTap: onTap,

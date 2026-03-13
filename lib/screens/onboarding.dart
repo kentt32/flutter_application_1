@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -9,10 +8,10 @@ import 'home_page.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize Supabase (make sure you have this in your real app)
   await Supabase.initialize(
-    url: 'YOUR_SUPABASE_URL',
-    anonKey: 'YOUR_ANON_KEY',
+    url: 'https://xrecadjyvgjuskjdxbbo.supabase.co',
+    anonKey:
+        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InhyZWNhZGp5dmdqdXNramR4YmJvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzAyOTU0MzUsImV4cCI6MjA4NTg3MTQzNX0.pLqBvF9Jq3s3MddVs97oguax0Wq74Y8i18aT8MSk83M',
   );
 
   runApp(const MyApp());
@@ -34,7 +33,6 @@ class MyApp extends StatelessWidget {
       routes: {
         '/login': (context) =>
             const Scaffold(body: Center(child: Text("Login Page"))),
-        // Add '/admin-onboarding' route later when you build the editor
       },
     );
   }
@@ -47,26 +45,46 @@ class OnboardingPage extends StatefulWidget {
   State<OnboardingPage> createState() => _OnboardingPageState();
 }
 
-class _OnboardingPageState extends State<OnboardingPage> {
+class _OnboardingPageState extends State<OnboardingPage>
+    with SingleTickerProviderStateMixin {
   int _currentPage = 0;
   late Timer _timer;
   List<Map<String, dynamic>> _slides = [];
   bool _isLoading = true;
 
-  // Fallback images (your originals) in case Supabase fetch fails
+  // Animation controller for subtle zoom/pan
+  late AnimationController _animationController;
+  late Animation<double> _scaleAnimation;
+
+  // Low-res fallback images
   final List<String> _fallbackImages = [
-    'https://images.unsplash.com/photo-1551882547-ff40c63fe5fa?ixlib=rb-4.0.3&auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1506905925346-21bda4d32df4?ixlib=rb-4.0.3&auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1519681393784-d120267933ba?ixlib=rb-4.0.3&auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?ixlib=rb-4.0.3&auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1518098268026-4e266b1f3d3e?ixlib=rb-4.0.3&auto=format&fit=crop&w=1200&q=80',
+    'https://images.unsplash.com/photo-1551882547-ff40c63fe5fa?w=400&q=80',
+    'https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=400&q=80',
+    'https://images.unsplash.com/photo-1519681393784-d120267933ba?w=400&q=80',
+    'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=400&q=80',
+    'https://images.unsplash.com/photo-1518098268026-4e266b1f3d3e?w=400&q=80',
   ];
+
   @override
   void initState() {
     super.initState();
-    _fetchOnboardingSlides();
 
-    _timer = Timer.periodic(const Duration(seconds: 5), (timer) {
+    // Subtle zoom animation (1.0 → 1.05 → 1.0)
+    _animationController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 8),
+    )..repeat(reverse: true);
+
+    _scaleAnimation = Tween<double>(begin: 1.0, end: 1.05).animate(
+      CurvedAnimation(parent: _animationController, curve: Curves.easeInOut),
+    );
+
+    _fetchOnboardingSlides();
+    _startAutoSlide();
+  }
+
+  void _startAutoSlide() {
+    _timer = Timer.periodic(const Duration(seconds: 4), (timer) {
       if (mounted && _slides.isNotEmpty) {
         setState(() {
           _currentPage = (_currentPage + 1) % _slides.length;
@@ -75,13 +93,19 @@ class _OnboardingPageState extends State<OnboardingPage> {
     });
   }
 
+  void _restartAutoSlide() {
+    _timer.cancel();
+    _startAutoSlide();
+  }
+
   Future<void> _fetchOnboardingSlides() async {
     try {
       final response = await Supabase.instance.client
           .from('onboarding_slides')
           .select()
           .eq('is_active', true)
-          .order('slide_order', ascending: true);
+          .order('slide_order', ascending: true)
+          .timeout(const Duration(seconds: 6));
 
       if (mounted) {
         setState(() {
@@ -90,22 +114,34 @@ class _OnboardingPageState extends State<OnboardingPage> {
         });
       }
     } catch (e) {
-      debugPrint('Error fetching onboarding slides: $e');
-      setState(() {
-        // Fallback to hardcoded images
-        _slides = _fallbackImages
-            .asMap()
-            .entries
-            .map((e) => {'slide_order': e.key + 1, 'image_url': e.value})
-            .toList();
-        _isLoading = false;
-      });
+      debugPrint('Onboarding fetch failed: $e');
+      if (mounted) {
+        setState(() {
+          _slides = _fallbackImages
+              .asMap()
+              .entries
+              .map((e) => {'slide_order': e.key + 1, 'image_url': e.value})
+              .toList();
+          _isLoading = false;
+        });
+      }
     }
+  }
+
+  String _getImageUrl(int page) {
+    final slide =
+        _slides.isNotEmpty && page < _slides.length ? _slides[page] : null;
+    String url = (slide?['image_url'] as String?) ??
+        _fallbackImages[page % _fallbackImages.length];
+    return url
+        .replaceAll(RegExp(r'w=\d+'), 'w=400')
+        .replaceAll(RegExp(r'q=\d+'), 'q=75');
   }
 
   @override
   void dispose() {
     _timer.cancel();
+    _animationController.dispose();
     super.dispose();
   }
 
@@ -117,167 +153,218 @@ class _OnboardingPageState extends State<OnboardingPage> {
     if (_isLoading) {
       return const Scaffold(
         backgroundColor: Colors.black,
-        body: Center(child: CircularProgressIndicator(color: Colors.white)),
+        body: Center(child: CircularProgressIndicator(color: Colors.white70)),
       );
     }
 
-    final currentSlide = _slides.isNotEmpty ? _slides[_currentPage] : null;
+    final currentImage = _getImageUrl(_currentPage);
 
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(
-        children: [
-          // Dynamic background slideshow
-          SizedBox.expand(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 1500),
-              layoutBuilder:
-                  (Widget? currentChild, List<Widget> previousChildren) {
-                return Stack(
-                  children: <Widget>[
-                    ...previousChildren,
-                    if (currentChild != null) currentChild,
-                  ],
-                  fit: StackFit.expand,
-                );
-              },
-              child: Image.network(
-                currentSlide?['image_url'] as String? ??
-                    'https://via.placeholder.com/800x1200?text=GeoRoute',
-                key: ValueKey<int>(_currentPage),
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                color: Colors.black.withOpacity(0.2),
-                colorBlendMode: BlendMode.darken,
+      body: GestureDetector(
+        onHorizontalDragEnd: (details) {
+          if (details.primaryVelocity == null) return;
+          if (details.primaryVelocity! > 300 && _currentPage > 0) {
+            setState(() => _currentPage--);
+            _restartAutoSlide();
+          } else if (details.primaryVelocity! < -300 &&
+              _currentPage < _slides.length - 1) {
+            setState(() => _currentPage++);
+            _restartAutoSlide();
+          }
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Background with smooth scale animation
+            ScaleTransition(
+              scale: _scaleAnimation,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 1800),
+                curve: Curves.easeInOutCubic,
+                opacity: 1.0,
+                child: Image.network(
+                  currentImage,
+                  fit: BoxFit.cover,
+                  cacheWidth: 400,
+                  cacheHeight: 800,
+                  loadingBuilder: (context, child, loadingProgress) {
+                    if (loadingProgress == null) return child;
+                    return Container(
+                      color: Colors.black,
+                      child: const Center(
+                          child:
+                              CircularProgressIndicator(color: Colors.white54)),
+                    );
+                  },
+                  errorBuilder: (_, __, ___) => Container(
+                    color: Colors.black,
+                    child: const Center(
+                        child: Icon(Icons.image_not_supported,
+                            color: Colors.white54, size: 80)),
+                  ),
+                  color: Colors.black.withOpacity(0.25),
+                  colorBlendMode: BlendMode.darken,
+                ),
               ),
             ),
-          ),
 
-          SafeArea(
-            child: Column(
-              children: [
-                const SizedBox(height: 60),
+            SafeArea(
+              child: Column(
+                children: [
+                  const SizedBox(height: 60),
 
-                // Logo
-                SizedBox(
-                  height: 140,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Text(
-                        'Georoute',
-                        style: GoogleFonts.caveat(
-                          textStyle: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 95,
-                            fontWeight: FontWeight
-                                .bold, // or w700/w900 for extra impact
-                            letterSpacing: -1.5,
+                  // Logo
+                  SizedBox(
+                    height: 140,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Text(
+                          'Georoute',
+                          style: GoogleFonts.caveat(
+                            textStyle: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 85,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: -1.5,
+                            ),
                           ),
                         ),
-                      ),
-                      Positioned(
-                        right: 75,
-                        top: 10,
-                        child: Transform.rotate(
-                          angle: -0.2,
-                          child: const Icon(
-                            Icons.airplanemode_active,
-                            color: Colors.white,
-                            size: 34,
+                        Positioned(
+                          right: 75,
+                          top: 10,
+                          child: Transform.rotate(
+                            angle: -0.2,
+                            child: const Icon(
+                              Icons.airplanemode_active,
+                              color: Colors.white,
+                              size: 34,
+                            ),
                           ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const Spacer(),
-
-                // Explore Button
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 90),
-                  child: Container(
-                    width: double.infinity,
-                    height: 58,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
-                      gradient: const LinearGradient(
-                        colors: [vibrantBlue, deepBlue],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: deepBlue.withOpacity(0.4),
-                          blurRadius: 20,
-                          offset: const Offset(0, 10),
                         ),
                       ],
                     ),
-                    child: ElevatedButton(
-                      onPressed: () {
-                        Navigator.pushReplacement(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => HomePage(currentUserId: null),
-                          ),
-                        );
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.transparent,
-                        shadowColor: Colors.transparent,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(18),
+                  ),
+
+                  const Spacer(),
+
+                  // Explore Button
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 90),
+                    child: Container(
+                      width: double.infinity,
+                      height: 58,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(18),
+                        gradient: const LinearGradient(
+                          colors: [vibrantBlue, deepBlue],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
                         ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: deepBlue.withOpacity(0.4),
+                            blurRadius: 20,
+                            offset: const Offset(0, 10),
+                          ),
+                        ],
                       ),
-                      child: const Text(
-                        'Explore Now',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 19,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.8,
+                      child: ElevatedButton(
+                        onPressed: () {
+                          Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) =>
+                                  HomePage(currentUserId: null),
+                            ),
+                          );
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.transparent,
+                          shadowColor: Colors.transparent,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                        ),
+                        child: const Text(
+                          'Explore Now',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 19,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.8,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
 
-                const SizedBox(height: 40),
+                  const SizedBox(height: 40),
 
-                // Branding
-                Column(
-                  children: [
-                    Text(
-                      'amazing',
-                      style: TextStyle(
-                        color: Colors.white.withOpacity(0.7),
-                        fontSize: 12,
-                        letterSpacing: 1.5,
+                  // Branding
+                  Column(
+                    children: [
+                      Text(
+                        'amazing',
+                        style: TextStyle(
+                          color: Colors.white.withOpacity(0.7),
+                          fontSize: 12,
+                          letterSpacing: 1.5,
+                        ),
+                      ),
+                      const Text(
+                        'MISAMIS ORIENTAL',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w300,
+                          letterSpacing: 4,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      CustomPaint(
+                        size: const Size(40, 10),
+                        painter: SmilePainter(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 30),
+
+                  // Smooth dot indicators
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: List.generate(
+                      _slides.length,
+                      (index) => AnimatedContainer(
+                        duration: const Duration(milliseconds: 800),
+                        curve: Curves.easeInOut,
+                        margin: const EdgeInsets.symmetric(horizontal: 6),
+                        width: _currentPage == index ? 16 : 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: _currentPage == index
+                              ? vibrantBlue
+                              : Colors.white38,
+                          borderRadius: BorderRadius.circular(4),
+                          boxShadow: _currentPage == index
+                              ? [
+                                  BoxShadow(
+                                      color: vibrantBlue.withOpacity(0.7),
+                                      blurRadius: 12,
+                                      spreadRadius: 2)
+                                ]
+                              : [],
+                        ),
                       ),
                     ),
-                    const Text(
-                      'MISAMIS ORIENTAL',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w300,
-                        letterSpacing: 4,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    CustomPaint(
-                      size: const Size(40, 10),
-                      painter: SmilePainter(),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 30),
-              ],
+                  ),
+                  const SizedBox(height: 20),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

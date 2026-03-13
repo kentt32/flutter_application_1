@@ -11,7 +11,7 @@ import '../services/supabase_service.dart';
 import 'bucket_list_page.dart';
 
 class MapPage extends StatefulWidget {
-  final String? currentUserId; // ← Now nullable (guest mode support)
+  final String? currentUserId; // ← Nullable for guest mode
   final Map<String, dynamic>? initialDestination;
   final bool autoStartNavigation;
 
@@ -28,12 +28,12 @@ class MapPage extends StatefulWidget {
 
 class _MapPageState extends State<MapPage> {
   final MapController _mapController = MapController();
-  double _currentZoom = 10.0;
+  double _currentZoom = 11.0;
   LatLng? _currentPosition;
   bool _isDriving = true;
   bool _isLoading = true;
   bool _isNavigating = false;
-  bool _followUser = false;
+  bool _followUser = true;
 
   List<Map<String, dynamic>> _destinations = [];
   List<Map<String, dynamic>> _nearbyDestinations = [];
@@ -67,7 +67,7 @@ class _MapPageState extends State<MapPage> {
     _loadPreviewRoute();
     _startLiveLocation();
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       _mapController.fitCamera(
         CameraFit.bounds(
           bounds: _phBounds,
@@ -83,22 +83,59 @@ class _MapPageState extends State<MapPage> {
           setState(() {
             _navigationStartedDestinationId = destId;
           });
+        }
 
-          final lat =
-              double.tryParse(dest['latitude']?.toString() ?? '0') ?? 0.0;
-          final lng =
-              double.tryParse(dest['longitude']?.toString() ?? '0') ?? 0.0;
+        final lat = double.tryParse(dest['latitude']?.toString() ?? '0') ?? 0.0;
+        final lng =
+            double.tryParse(dest['longitude']?.toString() ?? '0') ?? 0.0;
 
-          if (lat != 0.0 && lng != 0.0) {
-            _mapController.move(LatLng(lat, lng), _currentZoom);
+        if (lat != 0.0 && lng != 0.0) {
+          final destPoint = LatLng(lat, lng);
+
+          if (_currentPosition == null) {
+            await Future.delayed(const Duration(milliseconds: 800));
+          }
+
+          if (_currentPosition != null) {
+            final distanceKm = Geolocator.distanceBetween(
+                  _currentPosition!.latitude,
+                  _currentPosition!.longitude,
+                  lat,
+                  lng,
+                ) /
+                1000;
+
+            double targetZoom = 11.0;
+            if (distanceKm < 5)
+              targetZoom = 15.0;
+            else if (distanceKm < 20)
+              targetZoom = 13.0;
+            else if (distanceKm < 60)
+              targetZoom = 11.0;
+            else if (distanceKm < 150)
+              targetZoom = 9.5;
+            else
+              targetZoom = 8.0;
+
+            _mapController.move(destPoint, targetZoom);
+
+            if (widget.autoStartNavigation) {
+              _mapController.fitCamera(
+                CameraFit.bounds(
+                  bounds:
+                      LatLngBounds.fromPoints([_currentPosition!, destPoint]),
+                  padding: const EdgeInsets.all(100),
+                ),
+              );
+            }
+          } else {
+            _mapController.move(LatLng(lat, lng), 10.0);
           }
         }
 
         if (widget.autoStartNavigation && _currentPosition != null) {
-          Future.delayed(const Duration(milliseconds: 1200), () {
-            if (mounted) {
-              _startInAppNavigation(widget.initialDestination!);
-            }
+          Future.delayed(const Duration(milliseconds: 1400), () {
+            if (mounted) _startInAppNavigation(dest);
           });
         }
       }
@@ -112,9 +149,6 @@ class _MapPageState extends State<MapPage> {
     super.dispose();
   }
 
-  // ────────────────────────────────────────────────
-  //  Guest Login Prompt (used in bottom sheet)
-  // ────────────────────────────────────────────────
   void _showLoginRequired(String action) {
     showDialog(
       context: context,
@@ -123,7 +157,8 @@ class _MapPageState extends State<MapPage> {
         title: const Text("Sign in to continue"),
         content: Text(
           "To $action you need to be logged in.\n\n"
-          "Sign in or create an account to save places to your bucket list, mark them as visited, and track your personal travel history.",
+          "Sign in or create an account to save places, mark visited spots, "
+          "and track your personal travel history in GeoRoute.",
         ),
         actions: [
           TextButton(
@@ -145,6 +180,24 @@ class _MapPageState extends State<MapPage> {
         ],
       ),
     );
+  }
+
+  Future<bool> _isDestinationVisited(String destinationId) async {
+    if (widget.currentUserId == null) return false;
+
+    try {
+      final result = await supabase
+          .from('travel_history')
+          .select('id')
+          .eq('user_id', widget.currentUserId!)
+          .eq('destination_id', destinationId)
+          .maybeSingle();
+
+      return result != null;
+    } catch (e) {
+      debugPrint('Error checking visited status: $e');
+      return false;
+    }
   }
 
   Future<void> _loadDestinations() async {
@@ -181,7 +234,7 @@ class _MapPageState extends State<MapPage> {
   }
 
   Future<void> _loadPreviewRoute() async {
-    if (widget.currentUserId == null) return; // Guests don't have trip plan
+    if (widget.currentUserId == null) return;
 
     try {
       final plan = await _service.getTripPlan(widget.currentUserId!);
@@ -289,6 +342,51 @@ class _MapPageState extends State<MapPage> {
       return;
     }
 
+    final double destLat =
+        double.tryParse(dest['latitude']?.toString() ?? '0') ?? 0.0;
+    final double destLng =
+        double.tryParse(dest['longitude']?.toString() ?? '0') ?? 0.0;
+
+    if (destLat == 0.0 || destLng == 0.0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Invalid destination coordinates")),
+      );
+      return;
+    }
+
+    final straightDistance = Geolocator.distanceBetween(
+          _currentPosition!.latitude,
+          _currentPosition!.longitude,
+          destLat,
+          destLng,
+        ) /
+        1000;
+
+    if (straightDistance > 120) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text("Long Distance Route"),
+          content: Text(
+            "This destination is ~${straightDistance.toStringAsFixed(0)} km away.\n\n"
+            "Route may take longer to load or fail.\nContinue anyway?",
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text("Cancel"),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text("Start"),
+            ),
+          ],
+        ),
+      );
+
+      if (confirmed != true) return;
+    }
+
     setState(() {
       _isNavigating = true;
       _currentDestination = dest;
@@ -308,7 +406,7 @@ class _MapPageState extends State<MapPage> {
         'api_key':
             'eyJvcmciOiI1YjNjZTM1OTc4NTExMTAwMDFjZjYyNDgiLCJpZCI6Ijc1YzBhNWIzNDM5OTRjNzc4ZmMzN2YwN2M1OGE3NmJhIiwiaCI6Im11cm11cjY0In0=',
         'start': '${_currentPosition!.longitude},${_currentPosition!.latitude}',
-        'end': '${dest['location'].longitude},${dest['location'].latitude}',
+        'end': '$destLng,$destLat',
         'instructions': 'true',
         'overview': 'full',
         'geometries': 'geojson',
@@ -360,11 +458,22 @@ class _MapPageState extends State<MapPage> {
           ),
         );
 
+        final directDistanceKm = Geolocator.distanceBetween(
+              _currentPosition!.latitude,
+              _currentPosition!.longitude,
+              destLat,
+              destLng,
+            ) /
+            1000;
+
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-                "Route to ${dest['name']} loaded (${totalDistKm.toStringAsFixed(1)} km)"),
-            duration: const Duration(seconds: 4),
+              directDistanceKm > 50
+                  ? "Long route started to ${dest['name']} • ${directDistanceKm.toStringAsFixed(0)} km away"
+                  : "Route to ${dest['name']} loaded (${totalDistKm.toStringAsFixed(1)} km)",
+            ),
+            duration: const Duration(seconds: 5),
           ),
         );
       }
@@ -373,7 +482,11 @@ class _MapPageState extends State<MapPage> {
       if (mounted) {
         setState(() => _isNavigating = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Couldn't load route: $e")),
+          SnackBar(
+            content: Text(
+                "Couldn't load route: $e\n(approx ${straightDistance.toStringAsFixed(0)} km)"),
+            duration: const Duration(seconds: 6),
+          ),
         );
       }
     }
@@ -433,211 +546,300 @@ class _MapPageState extends State<MapPage> {
 
   void _showLocationDetails(BuildContext context, Map<String, dynamic> data) {
     final bool isLoggedIn = widget.currentUserId != null;
+    final String destId = data['id']?.toString() ?? 'unknown';
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
-        return Container(
-          height: MediaQuery.of(ctx).size.height * 0.85,
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.only(
-              topLeft: Radius.circular(25),
-              topRight: Radius.circular(25),
-            ),
-          ),
-          child: Column(
-            children: [
-              Stack(
+        return FutureBuilder<bool>(
+          future: _isDestinationVisited(destId),
+          builder: (context, snapshot) {
+            final bool isVisited = snapshot.data ?? false;
+            final bool isChecking =
+                snapshot.connectionState == ConnectionState.waiting;
+
+            return Container(
+              height: MediaQuery.of(ctx).size.height * 0.85,
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.only(
+                  topLeft: Radius.circular(25),
+                  topRight: Radius.circular(25),
+                ),
+              ),
+              child: Column(
                 children: [
-                  Container(
-                    height: 250,
-                    decoration: BoxDecoration(
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(25),
-                        topRight: Radius.circular(25),
-                      ),
-                      image: DecorationImage(
-                        image: NetworkImage(
-                          data['image_url'] ??
-                              'https://via.placeholder.com/800x400',
+                  Stack(
+                    children: [
+                      Container(
+                        height: 250,
+                        decoration: BoxDecoration(
+                          borderRadius: const BorderRadius.only(
+                            topLeft: Radius.circular(25),
+                            topRight: Radius.circular(25),
+                          ),
+                          image: DecorationImage(
+                            image: NetworkImage(
+                              data['image_url'] ??
+                                  'https://via.placeholder.com/800x400',
+                            ),
+                            fit: BoxFit.cover,
+                          ),
                         ),
-                        fit: BoxFit.cover,
+                      ),
+                      Positioned(
+                        top: 20,
+                        left: 20,
+                        child: CircleAvatar(
+                          backgroundColor: Colors.white,
+                          child: IconButton(
+                            icon: const Icon(
+                              Icons.arrow_back,
+                              color: Colors.black,
+                            ),
+                            onPressed: () => Navigator.pop(ctx),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            data['name'] ?? 'Place',
+                            style: const TextStyle(
+                                fontSize: 26, fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: _getCategoryColor(data['type'])
+                                  .withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              data['type'] ?? 'Destination',
+                              style: TextStyle(
+                                color: _getCategoryColor(data['type']),
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          Row(
+                            children: [
+                              _buildInfoRow(
+                                  Icons.location_on_outlined,
+                                  data['calculated_distance'] ??
+                                      data['distance'] ??
+                                      'N/A'),
+                              const SizedBox(width: 24),
+                              _buildInfoRow(
+                                  Icons.access_time, data['time'] ?? 'N/A'),
+                            ],
+                          ),
+                          const SizedBox(height: 24),
+                          const Text('About',
+                              style: TextStyle(
+                                  fontSize: 18, fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 8),
+                          Text(
+                            data['description'] ?? 'No description available.',
+                            style:
+                                TextStyle(color: Colors.grey[700], height: 1.5),
+                          ),
+                          const SizedBox(height: 24),
+                          const Text('Accommodation',
+                              style: TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 8),
+                          Text(
+                            data['accommodation'] ?? 'Nearby options available',
+                            style: TextStyle(color: Colors.grey[700]),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  Positioned(
-                    top: 20,
-                    left: 20,
-                    child: CircleAvatar(
-                      backgroundColor: Colors.white,
-                      child: IconButton(
-                        icon: const Icon(Icons.arrow_back),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
+                  Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      border:
+                          Border(top: BorderSide(color: Colors.grey.shade200)),
+                    ),
+                    child: Row(
+                      children: [
+                        _buildAction(
+                          Icons.favorite_border,
+                          'Pin',
+                          Colors.blue.shade50,
+                          Colors.blue,
+                          () {
+                            if (!isLoggedIn) {
+                              _showLoginRequired(
+                                  "pin this place to your bucket list");
+                              return;
+                            }
+                            Navigator.pop(context);
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (context) => BucketListPage(
+                                  initialLocation: data,
+                                  currentUserId: widget.currentUserId!,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        const SizedBox(width: 12),
+
+                        // ─── Improved Visited Button ───────────────────────────────
+                        _buildVisitedButton(
+                          isChecking: isChecking,
+                          isVisited: isVisited,
+                          onMarkVisited: () async {
+                            if (isVisited) return;
+
+                            if (!isLoggedIn) {
+                              _showLoginRequired("mark this place as visited");
+                              return;
+                            }
+
+                            final user = supabase.auth.currentUser;
+                            if (user == null) return;
+
+                            try {
+                              await _service.addToHistory(
+                                userId: user.id,
+                                destinationId: destId,
+                                destinationName:
+                                    data['name'] ?? 'Unknown Place',
+                                imageUrl: data['image_url'] ??
+                                    'https://via.placeholder.com/400x225',
+                                category: data['type'] ??
+                                    data['category'] ??
+                                    'Unknown',
+                              );
+
+                              if (ctx.mounted) {
+                                Navigator.pop(ctx);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                        'Marked as visited! Added to your travel history.'),
+                                    backgroundColor: Colors.green,
+                                  ),
+                                );
+                              }
+                            } catch (e) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Error: $e')),
+                              );
+                            }
+                          },
+                        ),
+
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            icon: const Icon(Icons.navigation,
+                                color: Colors.white),
+                            label: const Text('Start Navigation',
+                                style: TextStyle(color: Colors.white)),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF4527A0),
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(15)),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(context);
+                              _startInAppNavigation(data);
+                            },
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        data['name'] ?? 'Place',
-                        style: const TextStyle(
-                            fontSize: 26, fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color:
-                              _getCategoryColor(data['type']).withOpacity(0.1),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          data['type'] ?? 'Destination',
-                          style: TextStyle(
-                            color: _getCategoryColor(data['type']),
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                      Row(
-                        children: [
-                          _buildInfoRow(
-                            Icons.location_on_outlined,
-                            data['calculated_distance'] ??
-                                data['distance'] ??
-                                'N/A',
-                          ),
-                          const SizedBox(width: 24),
-                          _buildInfoRow(
-                              Icons.access_time, data['time'] ?? 'N/A'),
-                        ],
-                      ),
-                      const SizedBox(height: 24),
-                      const Text('About',
-                          style: TextStyle(
-                              fontSize: 18, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 8),
-                      Text(
-                        data['description'] ?? 'No description available.',
-                        style: TextStyle(color: Colors.grey[700], height: 1.5),
-                      ),
-                      const SizedBox(height: 24),
-                      const Text('Accommodation',
-                          style: TextStyle(
-                              fontSize: 16, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 8),
-                      Text(
-                        data['accommodation'] ?? 'Nearby options available',
-                        style: TextStyle(color: Colors.grey[700]),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  border: Border(top: BorderSide(color: Colors.grey.shade200)),
-                ),
-                child: Row(
-                  children: [
-                    _buildAction(
-                      Icons.favorite_border,
-                      'Pin',
-                      Colors.blue.shade50,
-                      Colors.blue,
-                      () {
-                        if (!isLoggedIn) {
-                          _showLoginRequired(
-                              "pin this place to your bucket list");
-                          return;
-                        }
-                        Navigator.pop(context);
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => BucketListPage(
-                              initialLocation: data,
-                              currentUserId: widget.currentUserId!,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                    const SizedBox(width: 12),
-                    _buildAction(
-                      Icons.check_circle,
-                      'Visited',
-                      Colors.green.shade50,
-                      Colors.green,
-                      () async {
-                        if (!isLoggedIn) {
-                          _showLoginRequired("mark this place as visited");
-                          return;
-                        }
-
-                        final user = supabase.auth.currentUser;
-                        if (user == null) return;
-
-                        try {
-                          await _service.addToHistory(
-                            userId: user.id,
-                            destinationId: data['id'].toString(),
-                            destinationName: data['name'],
-                            imageUrl: data['image_url'] ??
-                                'https://via.placeholder.com/400x225',
-                            category: data['type'] ?? 'Unknown',
-                          );
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Added to your travel history!'),
-                              backgroundColor: Colors.green,
-                            ),
-                          );
-                        } catch (e) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Error: $e')),
-                          );
-                        }
-                      },
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        icon: const Icon(Icons.navigation, color: Colors.white),
-                        label: const Text('Start Navigation',
-                            style: TextStyle(color: Colors.white)),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF4527A0),
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(15)),
-                        ),
-                        onPressed: () {
-                          Navigator.pop(context);
-                          _startInAppNavigation(data);
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+            );
+          },
         );
       },
+    );
+  }
+
+  Widget _buildVisitedButton({
+    required bool isChecking,
+    required bool isVisited,
+    required VoidCallback onMarkVisited,
+  }) {
+    if (isChecking) {
+      return Container(
+        width: 70,
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.grey.shade100,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: const Column(
+          children: [
+            SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2.5),
+            ),
+            SizedBox(height: 4),
+            Text('Checking...',
+                style: TextStyle(fontSize: 11, color: Colors.grey)),
+          ],
+        ),
+      );
+    }
+
+    return GestureDetector(
+      onTap: isVisited ? null : onMarkVisited,
+      child: Container(
+        width: 74,
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(
+          color: isVisited ? Colors.green.shade50 : Colors.green.shade50,
+          borderRadius: BorderRadius.circular(12),
+          border: isVisited
+              ? Border.all(color: Colors.green.shade300, width: 1.5)
+              : null,
+        ),
+        child: Column(
+          children: [
+            Icon(
+              isVisited ? Icons.check_circle : Icons.check_circle_outline,
+              color: isVisited ? Colors.green.shade700 : Colors.green.shade600,
+              size: 22,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              isVisited ? 'Visited' : 'Visit',
+              style: TextStyle(
+                color:
+                    isVisited ? Colors.green.shade700 : Colors.green.shade700,
+                fontSize: 12,
+                fontWeight: isVisited ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -684,31 +886,44 @@ class _MapPageState extends State<MapPage> {
 
       final color =
           isTarget ? Colors.redAccent : _getCategoryColor(dest['type']);
-      final size = isTarget ? 40.0 : 40.0;
+      final size = isTarget ? 52.0 : 40.0;
 
       markers.add(
         Marker(
           point: dest['location'],
-          width: size + 10,
-          height: size + 10,
+          width: size + 20,
+          height: size + 20,
           child: GestureDetector(
             onTap: () => _showLocationDetails(context, dest),
             child: Stack(
               alignment: Alignment.center,
               children: [
                 if (isTarget)
-                  Container(
-                    width: size * 1.8,
-                    height: size * 1.8,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Colors.red.withOpacity(0.25),
+                  AnimatedOpacity(
+                    opacity: 0.6,
+                    duration: const Duration(milliseconds: 1200),
+                    child: Container(
+                      width: size * 2.0,
+                      height: size * 2.0,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.red.withOpacity(0.35),
+                      ),
                     ),
                   ),
                 Icon(
                   _getCategoryIcon(dest['type']),
-                  color: color,
+                  color: isTarget ? Colors.redAccent : color,
                   size: size,
+                  shadows: isTarget
+                      ? [
+                          Shadow(
+                            color: Colors.black45,
+                            blurRadius: 6,
+                            offset: const Offset(2, 2),
+                          ),
+                        ]
+                      : null,
                 ),
               ],
             ),
@@ -721,27 +936,33 @@ class _MapPageState extends State<MapPage> {
       markers.add(
         Marker(
           point: _currentPosition!,
-          width: 50,
-          height: 50,
+          width: 70,
+          height: 70,
           child: Stack(
             alignment: Alignment.center,
             children: [
               Container(
-                width: 50,
-                height: 50,
+                width: 60,
+                height: 60,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1565FF).withOpacity(0.2),
+                  color: const Color(0xFF1565FF).withOpacity(0.3),
                   shape: BoxShape.circle,
                 ),
               ),
               Container(
-                width: 14,
-                height: 14,
+                width: 24,
+                height: 24,
                 decoration: BoxDecoration(
                   color: const Color(0xFF1565FF),
                   shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 3),
-                  boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 4)],
+                  border: Border.all(color: Colors.white, width: 5),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black45,
+                      blurRadius: 8,
+                      offset: Offset(0, 3),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -779,31 +1000,35 @@ class _MapPageState extends State<MapPage> {
                   child: FlutterMap(
                     mapController: _mapController,
                     options: MapOptions(
-                      initialCenter: const LatLng(12.0, 122.0),
+                      initialCenter: const LatLng(8.48, 124.65),
                       initialZoom: _currentZoom,
-                      minZoom: 1.0,
-                      maxZoom: 17.0,
-                      onPositionChanged: (MapCamera camera, bool hasGesture) {
-                        if (hasGesture) {
-                          if (camera.zoom < 5.5)
-                            _mapController.move(camera.center, 11.0);
-                          if (camera.zoom > 17.0)
-                            _mapController.move(camera.center, 17.0);
+                      minZoom: 7.0,
+                      maxZoom: 18.0,
+                      onPositionChanged: (position, hasGesture) {
+                        if (!hasGesture) return;
 
-                          LatLng clampedCenter = camera.center;
-                          if (!_phBounds.contains(clampedCenter)) {
-                            clampedCenter = _phBounds.center;
-                            _mapController.move(clampedCenter, camera.zoom);
-                          }
+                        final double? zoom = position.zoom;
+                        final LatLng? center = position.center;
 
-                          _currentZoom = camera.zoom;
+                        if (zoom! < 5.5 || zoom > 17.0) {
+                          _mapController.move(center!, zoom.clamp(5.5, 17.0));
+                        }
+
+                        if (!_phBounds.contains(center!)) {
+                          _mapController.move(
+                              _phBounds.center, zoom.clamp(8.0, 14.0));
+                        }
+
+                        if (mounted) {
+                          setState(() => _currentZoom = zoom);
                         }
                       },
                     ),
                     children: [
                       TileLayer(
                         urlTemplate:
-                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                            'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        subdomains: const ['a', 'b', 'c'],
                         userAgentPackageName: 'com.georoute.app',
                       ),
                       if (_showPreviewRoute && _previewRoutePoints.isNotEmpty)

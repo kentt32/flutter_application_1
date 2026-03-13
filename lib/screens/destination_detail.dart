@@ -1,3 +1,4 @@
+//image addition
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_rating_bar/flutter_rating_bar.dart';
@@ -63,6 +64,85 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
     }
   }
 
+  @override
+  void dispose() {
+    _commentController.dispose();
+    _commentSubscription?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadCommentsAndRating() async {
+    setState(() => _isLoading = true);
+
+    try {
+      final String? destId = widget.destination['id']?.toString();
+      if (destId == null || destId.isEmpty) {
+        setState(() => _isLoading = false);
+        return;
+      }
+
+      final data = await _service.getDestinationComments(destId);
+
+      if (!mounted) return;
+      setState(() {
+        _comments = List<Map<String, dynamic>>.from(data['comments'] ?? []);
+        _avgRating =
+            double.tryParse(data['avg_rating']?.toString() ?? '0.0') ?? 0.0;
+        _ratingCount = data['rating_count'] as int? ?? 0;
+        _isLoading = false;
+      });
+    } catch (e) {
+      debugPrint('Load comments error: $e');
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _postPublicComment() async {
+    if (widget.currentUserId == null) {
+      _showLoginRequiredDialog("post a review or rating");
+      return;
+    }
+
+    final comment = _commentController.text.trim();
+    if (comment.isEmpty && _publicRating == 0.0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please add a comment or rating')),
+      );
+      return;
+    }
+
+    setState(() => _isPostingComment = true);
+
+    try {
+      final String? destId = widget.destination['id']?.toString();
+      if (destId == null || destId.isEmpty)
+        throw Exception('No destination ID');
+
+      await _service.addDestinationComment(
+        destinationId: destId,
+        commentText: comment,
+        rating: _publicRating > 0 ? _publicRating.toInt() : null,
+      );
+
+      _commentController.clear();
+      setState(() => _publicRating = 0.0);
+      await _loadCommentsAndRating();
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Review posted!'), backgroundColor: Colors.green),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text('Failed to post review: $e'),
+            backgroundColor: Colors.red),
+      );
+    } finally {
+      setState(() => _isPostingComment = false);
+    }
+  }
+
   void _showLoginRequiredDialog(String action) {
     showDialog(
       context: context,
@@ -96,78 +176,6 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
     );
   }
 
-  Future<void> _loadCommentsAndRating() async {
-    setState(() => _isLoading = true);
-
-    try {
-      final String? destId = widget.destination['id']?.toString();
-      if (destId == null || destId.isEmpty) {
-        setState(() => _isLoading = false);
-        return;
-      }
-
-      final data = await _service.getDestinationComments(destId);
-
-      if (!mounted) return;
-      setState(() {
-        _comments = data['comments'] as List<Map<String, dynamic>>? ?? [];
-        _avgRating =
-            double.tryParse(data['avg_rating']?.toString() ?? '0.0') ?? 0.0;
-        _ratingCount = data['rating_count'] as int? ?? 0;
-        _isLoading = false;
-      });
-    } catch (e) {
-      debugPrint('Load error: $e');
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  Future<void> _postPublicComment() async {
-    if (widget.currentUserId == null) {
-      _showLoginRequiredDialog("post a review or rating");
-      return;
-    }
-
-    final comment = _commentController.text.trim();
-    if (comment.isEmpty && _publicRating == 0.0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please add a comment or rating')),
-      );
-      return;
-    }
-
-    setState(() => _isPostingComment = true);
-
-    try {
-      final String? destId = widget.destination['id']?.toString();
-      if (destId == null || destId.isEmpty)
-        throw Exception('No destination ID');
-
-      await _service.addDestinationComment(
-        destinationId: destId,
-        commentText: comment,
-        rating: _publicRating.toInt() > 0 ? _publicRating.toInt() : null,
-      );
-
-      _commentController.clear();
-      setState(() => _publicRating = 0.0);
-      await _loadCommentsAndRating();
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('Review posted!'), backgroundColor: Colors.green),
-      );
-    } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-            content: Text('Failed to post review: $e'),
-            backgroundColor: Colors.red),
-      );
-    } finally {
-      setState(() => _isPostingComment = false);
-    }
-  }
-
   void _addToBucketList() {
     if (widget.currentUserId == null) {
       _showLoginRequiredDialog("add this destination to your bucket list");
@@ -191,7 +199,34 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
     );
   }
 
-  void _startNavigation() {
+  void _startNavigation() async {
+    if (_locationLoading) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Getting your location, please wait...')),
+      );
+      return;
+    }
+
+    if (_userPosition == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Cannot start — location not available yet')),
+      );
+      return;
+    }
+
+    final double? destLat =
+        double.tryParse(widget.destination['latitude']?.toString() ?? '0');
+    final double? destLng =
+        double.tryParse(widget.destination['longitude']?.toString() ?? '0');
+
+    if (destLat == null || destLat == 0 || destLng == null || destLng == 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This place has no valid location data')),
+      );
+      return;
+    }
+
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -232,13 +267,14 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
       }
 
       final position = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
-      );
+          desiredAccuracy: LocationAccuracy.medium);
 
-      final double? lat = widget.destination['latitude'] as double?;
-      final double? lng = widget.destination['longitude'] as double?;
+      final double? lat =
+          double.tryParse(widget.destination['latitude']?.toString() ?? '0');
+      final double? lng =
+          double.tryParse(widget.destination['longitude']?.toString() ?? '0');
 
-      if (lat != null && lng != null) {
+      if (lat != null && lng != null && lat != 0 && lng != 0) {
         final dist =
             calculateDistance(position.latitude, position.longitude, lat, lng);
         setState(() {
@@ -260,34 +296,44 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
     }
   }
 
-  @override
-  void dispose() {
-    _commentController.dispose();
-    _commentSubscription?.cancel();
-    super.dispose();
+  String _maskUsername(String? fullName) {
+    if (fullName == null || fullName.trim().isEmpty) return 'Traveler';
+    final name = fullName.trim();
+    if (name.length <= 3) return name;
+    return '${name[0]}...${name[name.length - 1]}';
   }
 
   @override
   Widget build(BuildContext context) {
     final dest = widget.destination;
     final name = dest['name'] as String? ?? 'Unnamed Destination';
-    final imageUrl =
-        dest['image_url'] as String? ?? 'https://via.placeholder.com/800';
     final category = dest['category'] as String? ?? 'Nature';
     final description =
         dest['description'] as String? ?? 'No description available.';
     final attractions = (dest['attractions'] as String?)
             ?.split(',')
             .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
             .toList() ??
         [];
     final activities = (dest['activities'] as String?)
             ?.split(',')
             .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
             .toList() ??
         [];
     final accommodation =
         dest['accommodation'] as String? ?? 'No accommodation information.';
+
+    final mainImage = dest['image_url'] as String? ??
+        'https://via.placeholder.com/800x400?text=No+Image';
+    final additionalImages =
+        (dest['additional_images'] as List?)?.cast<String>() ?? <String>[];
+
+    // Combine main + additional images, filter out empty/invalid
+    final allImages = [mainImage, ...additionalImages]
+        .where((url) => url.isNotEmpty && url.startsWith('http'))
+        .toList();
 
     final bool isLoggedIn = widget.currentUserId != null;
 
@@ -296,19 +342,35 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
       body: CustomScrollView(
         slivers: [
           SliverAppBar(
-            expandedHeight: 220,
+            expandedHeight: 250,
             floating: false,
             pinned: true,
             flexibleSpace: FlexibleSpaceBar(
-              background: Image.network(
-                imageUrl,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => Container(
-                  color: Colors.grey[300],
-                  child: const Icon(Icons.image_not_supported,
-                      size: 80, color: Colors.grey),
-                ),
-              ),
+              background: allImages.isNotEmpty
+                  ? ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: allImages.map((url) {
+                        return SizedBox(
+                          width: MediaQuery.of(context).size.width,
+                          child: Image.network(
+                            url,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => Container(
+                              color: Colors.grey[300],
+                              child: const Icon(Icons.image_not_supported,
+                                  size: 80, color: Colors.grey),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    )
+                  : Container(
+                      color: Colors.grey[300],
+                      child: const Center(
+                        child: Icon(Icons.image_not_supported,
+                            size: 80, color: Colors.grey),
+                      ),
+                    ),
             ),
             leading: IconButton(
               icon: const Icon(Icons.arrow_back, color: Colors.white),
@@ -454,18 +516,14 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
                                         mainAxisAlignment:
                                             MainAxisAlignment.spaceBetween,
                                         children: [
-                                          Text(
-                                            maskedName,
-                                            style: const TextStyle(
-                                                fontWeight: FontWeight.w600,
-                                                fontSize: 15),
-                                          ),
-                                          Text(
-                                            date,
-                                            style: TextStyle(
-                                                color: Colors.grey[600],
-                                                fontSize: 12),
-                                          ),
+                                          Text(maskedName,
+                                              style: const TextStyle(
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 15)),
+                                          Text(date,
+                                              style: TextStyle(
+                                                  color: Colors.grey[600],
+                                                  fontSize: 12)),
                                         ],
                                       ),
                                       if (rating != null) ...[
@@ -480,10 +538,8 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
                                         ),
                                       ],
                                       const SizedBox(height: 8),
-                                      Text(
-                                        c['comment_text'] as String? ?? '',
-                                        style: const TextStyle(height: 1.4),
-                                      ),
+                                      Text(c['comment_text'] as String? ?? '',
+                                          style: const TextStyle(height: 1.4)),
                                     ],
                                   ),
                                 ),
@@ -494,24 +550,20 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
                                 padding:
                                     const EdgeInsets.symmetric(vertical: 16),
                                 child: TextButton.icon(
-                                  onPressed: () {
-                                    setState(() =>
-                                        _showAllReviews = !_showAllReviews);
-                                  },
+                                  onPressed: () => setState(
+                                      () => _showAllReviews = !_showAllReviews),
                                   icon: Icon(
-                                    _showAllReviews
-                                        ? Icons.expand_less
-                                        : Icons.expand_more,
-                                    color: const Color(0xFF1565FF),
-                                  ),
+                                      _showAllReviews
+                                          ? Icons.expand_less
+                                          : Icons.expand_more,
+                                      color: const Color(0xFF1565FF)),
                                   label: Text(
                                     _showAllReviews
                                         ? 'See fewer reviews'
                                         : 'See more reviews (${sortedComments.length - 2})',
                                     style: const TextStyle(
-                                      color: Color(0xFF1565FF),
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                                        color: Color(0xFF1565FF),
+                                        fontWeight: FontWeight.w600),
                                   ),
                                 ),
                               ),
@@ -534,19 +586,16 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
                             const Icon(Icons.lock_outline_rounded,
                                 size: 56, color: Colors.blueGrey),
                             const SizedBox(height: 16),
-                            const Text(
-                              "Want to share your experience?",
-                              style: TextStyle(
-                                  fontSize: 20, fontWeight: FontWeight.bold),
-                              textAlign: TextAlign.center,
-                            ),
+                            const Text("Want to share your experience?",
+                                style: TextStyle(
+                                    fontSize: 20, fontWeight: FontWeight.bold),
+                                textAlign: TextAlign.center),
                             const SizedBox(height: 8),
                             const Text(
-                              "Sign in to rate this place, write a review, and help other travelers discover the best spots in Misamis Oriental!",
-                              textAlign: TextAlign.center,
-                              style:
-                                  TextStyle(color: Colors.grey, fontSize: 15),
-                            ),
+                                "Sign in to rate this place, write a review, and help other travelers discover the best spots in Misamis Oriental!",
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                    color: Colors.grey, fontSize: 15)),
                             const SizedBox(height: 24),
                             ElevatedButton.icon(
                               icon: const Icon(Icons.login),
@@ -621,11 +670,11 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
                                             strokeWidth: 2))
                                     : const Icon(Icons.send),
                                 label: Text(
-                                  _isPostingComment
-                                      ? 'Posting...'
-                                      : 'Post Review',
-                                  style: const TextStyle(color: Colors.white),
-                                ),
+                                    _isPostingComment
+                                        ? 'Posting...'
+                                        : 'Post Review',
+                                    style:
+                                        const TextStyle(color: Colors.white)),
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: const Color(0xFF1565FF),
                                   padding:
@@ -658,7 +707,7 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
                     ),
                   ),
 
-                  const SizedBox(height: 40),
+                  const SizedBox(height: 20),
 
                   SizedBox(
                     width: double.infinity,
@@ -686,22 +735,22 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
       ),
     );
   }
+}
 
-  // Mask username like "J...h"
-  String _maskUsername(String? fullName) {
-    if (fullName == null || fullName.trim().isEmpty) {
-      return 'Traveler';
-    }
-
-    final name = fullName.trim();
-
-    if (name.length <= 3) {
-      return name;
-    }
-
-    final first = name[0];
-    final last = name[name.length - 1];
-
-    return '$first...$last';
+// Mask username like "J...h"
+String _maskUsername(String? fullName) {
+  if (fullName == null || fullName.trim().isEmpty) {
+    return 'Traveler';
   }
+
+  final name = fullName.trim();
+
+  if (name.length <= 3) {
+    return name;
+  }
+
+  final first = name[0];
+  final last = name[name.length - 1];
+
+  return '$first...$last';
 }

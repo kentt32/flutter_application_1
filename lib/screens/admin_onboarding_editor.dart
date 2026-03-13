@@ -2,10 +2,11 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:path/path.dart' as path;
-import 'package:mime/mime.dart';
+
+import 'admin_dashboard.dart'; // ← Import your AdminDashboard here
 
 class AdminOnboardingEditor extends StatefulWidget {
   const AdminOnboardingEditor({super.key});
@@ -57,15 +58,15 @@ class _AdminOnboardingEditorState extends State<AdminOnboardingEditor> {
         TextEditingController(text: existing?['description'] ?? '');
     bool active = existing?['is_active'] ?? true;
 
-    File? _selectedImageFile; // for mobile
-    Uint8List? _selectedImageBytes; // for web preview
-    String? _currentImageUrl = existing?['image_url'];
-    bool _isUploading = false;
+    File? selectedImageFile;
+    Uint8List? selectedImageBytes;
+    String? currentImageUrl = existing?['image_url'];
+    bool isUploading = false;
 
     showDialog(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
           title: Text(existing == null ? 'Add New Slide' : 'Edit Slide'),
           content: SingleChildScrollView(
             child: Column(
@@ -81,8 +82,6 @@ class _AdminOnboardingEditorState extends State<AdminOnboardingEditor> {
                   keyboardType: TextInputType.number,
                 ),
                 const SizedBox(height: 16),
-
-                // Image Picker + Preview
                 const Text(
                   'Slide Image',
                   style: TextStyle(fontWeight: FontWeight.bold),
@@ -95,17 +94,15 @@ class _AdminOnboardingEditorState extends State<AdminOnboardingEditor> {
                         await picker.pickImage(source: ImageSource.gallery);
                     if (picked != null && mounted) {
                       if (kIsWeb) {
-                        // Web: read bytes for preview
                         final bytes = await picked.readAsBytes();
                         setDialogState(() {
-                          _selectedImageBytes = bytes;
-                          _selectedImageFile = null;
+                          selectedImageBytes = bytes;
+                          selectedImageFile = null;
                         });
                       } else {
-                        // Mobile: use File
                         setDialogState(() {
-                          _selectedImageFile = File(picked.path);
-                          _selectedImageBytes = null;
+                          selectedImageFile = File(picked.path);
+                          selectedImageBytes = null;
                         });
                       }
                     }
@@ -118,30 +115,26 @@ class _AdminOnboardingEditorState extends State<AdminOnboardingEditor> {
                       borderRadius: BorderRadius.circular(12),
                       color: Colors.grey.shade100,
                     ),
-                    child: _isUploading
+                    child: isUploading
                         ? const Center(child: CircularProgressIndicator())
-                        : _selectedImageFile != null && !kIsWeb
+                        : selectedImageFile != null && !kIsWeb
                             ? ClipRRect(
                                 borderRadius: BorderRadius.circular(12),
-                                child: Image.file(
-                                  _selectedImageFile!,
-                                  fit: BoxFit.cover,
-                                ),
+                                child: Image.file(selectedImageFile!,
+                                    fit: BoxFit.cover),
                               )
-                            : _selectedImageBytes != null && kIsWeb
+                            : selectedImageBytes != null && kIsWeb
                                 ? ClipRRect(
                                     borderRadius: BorderRadius.circular(12),
-                                    child: Image.memory(
-                                      _selectedImageBytes!,
-                                      fit: BoxFit.cover,
-                                    ),
+                                    child: Image.memory(selectedImageBytes!,
+                                        fit: BoxFit.cover),
                                   )
-                                : _currentImageUrl != null &&
-                                        _currentImageUrl!.isNotEmpty
+                                : currentImageUrl != null &&
+                                        currentImageUrl!.isNotEmpty
                                     ? ClipRRect(
                                         borderRadius: BorderRadius.circular(12),
                                         child: Image.network(
-                                          _currentImageUrl!,
+                                          currentImageUrl,
                                           fit: BoxFit.cover,
                                           errorBuilder: (_, __, ___) =>
                                               const Center(
@@ -173,7 +166,6 @@ class _AdminOnboardingEditorState extends State<AdminOnboardingEditor> {
                   ),
                 ),
                 const SizedBox(height: 16),
-
                 TextField(
                   controller: titleCtrl,
                   decoration:
@@ -197,7 +189,7 @@ class _AdminOnboardingEditorState extends State<AdminOnboardingEditor> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: () => Navigator.pop(dialogContext),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
@@ -218,21 +210,22 @@ class _AdminOnboardingEditorState extends State<AdminOnboardingEditor> {
                   return;
                 }
 
-                String? finalImageUrl = _currentImageUrl;
+                String? finalImageUrl = currentImageUrl;
 
-                if (_selectedImageFile != null || _selectedImageBytes != null) {
-                  setDialogState(() => _isUploading = true);
+                if (selectedImageFile != null || selectedImageBytes != null) {
+                  setDialogState(() => isUploading = true);
 
                   try {
                     Uint8List? bytes;
                     String fileExt;
 
                     if (kIsWeb) {
-                      bytes = _selectedImageBytes;
-                      fileExt = '.jpg'; // or detect from mime if you have it
+                      bytes = selectedImageBytes;
+                      fileExt =
+                          '.jpg'; // fallback - you could improve mime detection
                     } else {
-                      bytes = await _selectedImageFile!.readAsBytes();
-                      fileExt = path.extension(_selectedImageFile!.path);
+                      bytes = await selectedImageFile!.readAsBytes();
+                      fileExt = path.extension(selectedImageFile!.path);
                     }
 
                     final fileName =
@@ -246,14 +239,14 @@ class _AdminOnboardingEditorState extends State<AdminOnboardingEditor> {
                         .from('onboarding-images')
                         .getPublicUrl(fileName);
                   } catch (e) {
-                    setDialogState(() => _isUploading = false);
+                    setDialogState(() => isUploading = false);
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(content: Text('Image upload failed: $e')),
                     );
                     return;
                   }
 
-                  setDialogState(() => _isUploading = false);
+                  setDialogState(() => isUploading = false);
                 }
 
                 if (finalImageUrl == null || finalImageUrl.isEmpty) {
@@ -288,7 +281,7 @@ class _AdminOnboardingEditorState extends State<AdminOnboardingEditor> {
                   }
 
                   _fetchSlides();
-                  Navigator.pop(context);
+                  Navigator.pop(dialogContext);
 
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
@@ -312,164 +305,192 @@ class _AdminOnboardingEditorState extends State<AdminOnboardingEditor> {
     );
   }
 
+  // ────────────────────────────────────────────────────────────────
+  //  MAIN BUILD – with controlled back navigation
+  // ────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Manage Onboarding Slides'),
-        backgroundColor: const Color(0xFF1565FF),
-        foregroundColor: Colors.white,
-      ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _slides.isEmpty
-              ? const Center(
-                  child: Text(
-                    'No slides yet.\nTap + to add your first onboarding slide!',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 16, color: Colors.grey),
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.all(8),
-                  itemCount: _slides.length,
-                  itemBuilder: (context, index) {
-                    final slide = _slides[index];
-                    final imageUrl =
-                        (slide['image_url']?.toString() ?? '').trim();
+    return WillPopScope(
+      onWillPop: () async {
+        // When user presses system back button → go to Admin Dashboard
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (context) => const AdminDashboard()),
+        );
+        return false; // prevent default pop behavior
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Manage Onboarding Slides'),
+          backgroundColor: const Color(0xFF1565FF),
+          foregroundColor: Colors.white,
+          // Custom back button that always goes to Admin Dashboard
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () {
+              Navigator.pushReplacement(
+                context,
+                MaterialPageRoute(builder: (context) => const AdminDashboard()),
+              );
+            },
+          ),
+        ),
+        body: _isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : _slides.isEmpty
+                ? const Center(
+                    child: Text(
+                      'No slides yet.\nTap + to add your first onboarding slide!',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 16, color: Colors.grey),
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(8),
+                    itemCount: _slides.length,
+                    itemBuilder: (context, index) {
+                      final slide = _slides[index];
+                      final imageUrl =
+                          (slide['image_url']?.toString() ?? '').trim();
 
-                    return Card(
-                      margin: const EdgeInsets.symmetric(vertical: 8),
-                      child: ListTile(
-                        leading: ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: imageUrl.isNotEmpty
-                              ? Image.network(
-                                  imageUrl,
-                                  width: 60,
-                                  height: 60,
-                                  fit: BoxFit.cover,
-                                  loadingBuilder:
-                                      (context, child, loadingProgress) {
-                                    if (loadingProgress == null) return child;
-                                    return Container(
+                      return Card(
+                        margin: const EdgeInsets.symmetric(vertical: 8),
+                        child: ListTile(
+                          leading: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: imageUrl.isNotEmpty
+                                ? Image.network(
+                                    imageUrl,
+                                    width: 60,
+                                    height: 60,
+                                    fit: BoxFit.cover,
+                                    loadingBuilder:
+                                        (context, child, loadingProgress) {
+                                      if (loadingProgress == null) return child;
+                                      return Container(
+                                        width: 60,
+                                        height: 60,
+                                        color: Colors.grey[200],
+                                        child: const Center(
+                                            child: CircularProgressIndicator(
+                                                strokeWidth: 2)),
+                                      );
+                                    },
+                                    errorBuilder: (_, __, ___) => Container(
                                       width: 60,
                                       height: 60,
-                                      color: Colors.grey[200],
-                                      child: const Center(
-                                          child: CircularProgressIndicator(
-                                              strokeWidth: 2)),
-                                    );
-                                  },
-                                  errorBuilder: (_, __, ___) => Container(
+                                      color: Colors.grey[300],
+                                      child: const Icon(Icons.broken_image,
+                                          color: Colors.grey),
+                                    ),
+                                  )
+                                : Container(
                                     width: 60,
                                     height: 60,
                                     color: Colors.grey[300],
-                                    child: const Icon(Icons.broken_image,
+                                    child: const Icon(Icons.image_not_supported,
                                         color: Colors.grey),
                                   ),
-                                )
-                              : Container(
-                                  width: 60,
-                                  height: 60,
-                                  color: Colors.grey[300],
-                                  child: const Icon(Icons.image_not_supported,
-                                      color: Colors.grey),
-                                ),
-                        ),
-                        title: Text(
-                          'Slide ${slide['slide_order']}',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              imageUrl.isNotEmpty ? imageUrl : 'No image',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            if (slide['title'] != null)
+                          ),
+                          title: Text(
+                            'Slide ${slide['slide_order']}',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
                               Text(
-                                'Title: ${slide['title']}',
+                                imageUrl.isNotEmpty ? imageUrl : 'No image',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(fontSize: 12),
                               ),
-                          ],
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              slide['is_active']
-                                  ? Icons.visibility
-                                  : Icons.visibility_off,
-                              color: slide['is_active']
-                                  ? Colors.green
-                                  : Colors.grey,
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.edit, color: Colors.blue),
-                              onPressed: () =>
-                                  _showSlideDialog(existing: slide),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete, color: Colors.red),
-                              onPressed: () async {
-                                final confirm = await showDialog<bool>(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: const Text('Delete Slide?'),
-                                    content:
-                                        const Text('This cannot be undone.'),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () =>
-                                            Navigator.pop(ctx, false),
-                                        child: const Text('Cancel'),
-                                      ),
-                                      TextButton(
-                                        onPressed: () =>
-                                            Navigator.pop(ctx, true),
-                                        child: const Text('Delete',
-                                            style:
-                                                TextStyle(color: Colors.red)),
-                                      ),
-                                    ],
-                                  ),
-                                );
+                              if (slide['title'] != null)
+                                Text(
+                                  'Title: ${slide['title']}',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                            ],
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                slide['is_active']
+                                    ? Icons.visibility
+                                    : Icons.visibility_off,
+                                color: slide['is_active']
+                                    ? Colors.green
+                                    : Colors.grey,
+                              ),
+                              IconButton(
+                                icon:
+                                    const Icon(Icons.edit, color: Colors.blue),
+                                onPressed: () =>
+                                    _showSlideDialog(existing: slide),
+                              ),
+                              IconButton(
+                                icon:
+                                    const Icon(Icons.delete, color: Colors.red),
+                                onPressed: () async {
+                                  final confirm = await showDialog<bool>(
+                                    context: context,
+                                    builder: (ctx) => AlertDialog(
+                                      title: const Text('Delete Slide?'),
+                                      content:
+                                          const Text('This cannot be undone.'),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () =>
+                                              Navigator.pop(ctx, false),
+                                          child: const Text('Cancel'),
+                                        ),
+                                        TextButton(
+                                          onPressed: () =>
+                                              Navigator.pop(ctx, true),
+                                          child: const Text('Delete',
+                                              style:
+                                                  TextStyle(color: Colors.red)),
+                                        ),
+                                      ],
+                                    ),
+                                  );
 
-                                if (confirm == true) {
-                                  try {
-                                    await Supabase.instance.client
-                                        .from('onboarding_slides')
-                                        .delete()
-                                        .eq('id', slide['id']);
-                                    _fetchSlides();
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                          content: Text('Slide deleted')),
-                                    );
-                                  } catch (e) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                          content: Text('Error deleting: $e')),
-                                    );
+                                  if (confirm == true) {
+                                    try {
+                                      await Supabase.instance.client
+                                          .from('onboarding_slides')
+                                          .delete()
+                                          .eq('id', slide['id']);
+                                      _fetchSlides();
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        const SnackBar(
+                                            content: Text('Slide deleted')),
+                                      );
+                                    } catch (e) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                            content:
+                                                Text('Error deleting: $e')),
+                                      );
+                                    }
                                   }
-                                }
-                              },
-                            ),
-                          ],
+                                },
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: const Color(0xFF1565FF),
-        icon: const Icon(Icons.add),
-        label: const Text('Add Slide'),
-        onPressed: () => _showSlideDialog(),
+                      );
+                    },
+                  ),
+        floatingActionButton: FloatingActionButton.extended(
+          backgroundColor: const Color(0xFF1565FF),
+          icon: const Icon(Icons.add),
+          label: const Text('Add Slide'),
+          onPressed: () => _showSlideDialog(),
+        ),
       ),
     );
   }

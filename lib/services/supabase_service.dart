@@ -18,9 +18,8 @@ class SupabaseService {
     return c;
   }
 
-  // ────────────────────────────────────────────────
   //  USER REGISTRATION & LOGIN
-  // ────────────────────────────────────────────────
+
   Future<void> registerUser({
     required String fullName,
     required String email,
@@ -41,9 +40,7 @@ class SupabaseService {
     return response as Map<String, dynamic>?;
   }
 
-  // ────────────────────────────────────────────────
   //  DESTINATIONS (User + Admin)
-  // ────────────────────────────────────────────────
 
   Future<List<Map<String, dynamic>>> getDestinations({
     int page = 1,
@@ -51,7 +48,7 @@ class SupabaseService {
   }) async {
     final response = await client
         .from('destinations')
-        .select()
+        .select('*, additional_images') // ← added to support multiple images
         .eq('status', 'active')
         .order('name', ascending: true)
         .range((page - 1) * limit, page * limit - 1);
@@ -64,7 +61,8 @@ class SupabaseService {
     try {
       final response = await client
           .from('destinations')
-          .select('id, name, category, image_url, status, created_at')
+          .select(
+              'id, name, category, image_url, additional_images, status, created_at') // ← added additional_images
           .order('created_at', ascending: false)
           .limit(limit);
       return List<Map<String, dynamic>>.from(response);
@@ -77,9 +75,24 @@ class SupabaseService {
   Future<List<Map<String, dynamic>>> getAllDestinations() async {
     final response = await client
         .from('destinations')
-        .select()
+        .select('*, additional_images') // ← added to support multiple images
         .order('created_at', ascending: false);
     return List<Map<String, dynamic>>.from(response);
+  }
+
+  // Single destination detail (very useful for destination detail screen)
+  Future<Map<String, dynamic>?> getDestinationById(String id) async {
+    try {
+      final response = await client
+          .from('destinations')
+          .select('*, additional_images')
+          .eq('id', id)
+          .maybeSingle();
+      return response as Map<String, dynamic>?;
+    } catch (e) {
+      debugPrint('Error fetching destination $id: $e');
+      return null;
+    }
   }
 
   Future<void> addDestination(Map<String, dynamic> data) async {
@@ -95,9 +108,7 @@ class SupabaseService {
     await client.from('destinations').delete().eq('id', id);
   }
 
-  // ────────────────────────────────────────────────
   //  USERS (Admin Approval & Management)
-  // ────────────────────────────────────────────────
 
   Future<List<Map<String, dynamic>>> getAllUsers() async {
     final response = await client
@@ -113,9 +124,7 @@ class SupabaseService {
         .update({'registration_status': newStatus}).eq('id', userId);
   }
 
-  // ────────────────────────────────────────────────
   //  TRAVEL HISTORY & PLANNER
-  // ────────────────────────────────────────────────
 
   Future<void> addToHistory({
     required String userId,
@@ -129,7 +138,7 @@ class SupabaseService {
       'destination_id': destinationId,
       'destination_name': destinationName,
       'image_url': imageUrl,
-      'category': category ?? 'Unknown', // Ensures category is always saved
+      'category': category ?? 'Unknown',
       'visited_at': DateTime.now().toIso8601String(),
     });
     debugPrint(
@@ -139,8 +148,7 @@ class SupabaseService {
   Future<List<Map<String, dynamic>>> getUserHistory(String userId) async {
     final response = await client
         .from('travel_history')
-        .select(
-            '*, category, image_url') // Explicitly fetch category & image_url
+        .select('*, category, image_url')
         .eq('user_id', userId)
         .order('visited_at', ascending: false);
 
@@ -150,7 +158,7 @@ class SupabaseService {
 
   Future<List<Map<String, dynamic>>> getTripPlan(String userId) async {
     final response = await client
-        .from('trip_plans')
+        .from('bucket_list')
         .select()
         .eq('user_id', userId)
         .order('order_index', ascending: true);
@@ -162,7 +170,7 @@ class SupabaseService {
     required Map<String, dynamic> destination,
     required int orderIndex,
   }) async {
-    await client.from('trip_plans').insert({
+    await client.from('bucket_list').insert({
       'user_id': userId,
       'destination_id': destination['destination_id'],
       'name': destination['name'],
@@ -177,7 +185,7 @@ class SupabaseService {
 
   Future<void> updatePlan(
       String userId, List<Map<String, dynamic>> newPlan) async {
-    await client.from('trip_plans').delete().eq('user_id', userId);
+    await client.from('bucket_list').delete().eq('user_id', userId);
 
     for (int i = 0; i < newPlan.length; i++) {
       await addToPlan(
@@ -189,7 +197,7 @@ class SupabaseService {
   }
 
   Future<void> clearPlan(String userId) async {
-    await client.from('trip_plans').delete().eq('user_id', userId);
+    await client.from('bucket_list').delete().eq('user_id', userId);
   }
 
   Future<List<String>> getCategoryNames() async {
@@ -203,9 +211,7 @@ class SupabaseService {
         .toList();
   }
 
-  // ────────────────────────────────────────────────
   //  DESTINATION COMMENTS & RATINGS
-  // ────────────────────────────────────────────────
 
   Future<void> addDestinationComment({
     required String destinationId,
