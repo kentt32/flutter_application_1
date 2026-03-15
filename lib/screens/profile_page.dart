@@ -1,3 +1,4 @@
+// changeable password + avatar support
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -153,7 +154,6 @@ class _ProfilePageState extends State<ProfilePage> {
 
     print('=== DEBUG AVATAR UPLOAD START ===');
     print('Authenticated user ID: ${currentUser.id}');
-    print('Current time: ${DateTime.now()}');
 
     final XFile? pickedFile = await showModalBottomSheet<XFile?>(
       context: context,
@@ -192,10 +192,7 @@ class _ProfilePageState extends State<ProfilePage> {
       ),
     );
 
-    if (pickedFile == null) {
-      print('No photo selected');
-      return;
-    }
+    if (pickedFile == null) return;
 
     setState(() => _isUploading = true);
 
@@ -205,32 +202,22 @@ class _ProfilePageState extends State<ProfilePage> {
       final fileName = '${_uuid.v4()}$fileExt';
       final storagePath = 'avatars/$userId/$fileName';
 
-      print('Uploading to bucket: avatars');
-      print('Full upload path: $storagePath');
-
       await supabase.storage
           .from('avatars')
           .upload(storagePath, File(pickedFile.path));
 
       final publicUrl =
           supabase.storage.from('avatars').getPublicUrl(storagePath);
-      print('Upload successful. Public URL: $publicUrl');
 
-      // Save to profiles table
       await supabase
           .from('profiles')
           .update({'avatar_url': publicUrl}).eq('id', userId);
 
-      print('Avatar URL saved to profiles table successfully');
-
       if (mounted) {
-        setState(() {
-          _avatarUrl = publicUrl;
-        });
-
+        setState(() => _avatarUrl = publicUrl);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Profile picture updated and saved!'),
+            content: Text('Profile picture updated!'),
             backgroundColor: Colors.green,
           ),
         );
@@ -248,6 +235,180 @@ class _ProfilePageState extends State<ProfilePage> {
     } finally {
       if (mounted) setState(() => _isUploading = false);
     }
+  }
+
+  void _showChangePasswordDialog() {
+    final oldPasswordCtrl = TextEditingController();
+    final newPasswordCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+
+    bool obscureOld = true;
+    bool obscureNew = true;
+    bool obscureConfirm = true;
+
+    String? errorMsg;
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: const Text("Change Password"),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (errorMsg != null) ...[
+                    Text(errorMsg!, style: const TextStyle(color: Colors.red)),
+                    const SizedBox(height: 12),
+                  ],
+                  TextField(
+                    controller: oldPasswordCtrl,
+                    obscureText: obscureOld,
+                    decoration: InputDecoration(
+                      labelText: 'Current Password',
+                      prefixIcon: const Icon(Icons.lock_outline),
+                      suffixIcon: IconButton(
+                        icon: Icon(obscureOld
+                            ? Icons.visibility_off
+                            : Icons.visibility),
+                        onPressed: () =>
+                            setDialogState(() => obscureOld = !obscureOld),
+                      ),
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: newPasswordCtrl,
+                    obscureText: obscureNew,
+                    decoration: InputDecoration(
+                      labelText: 'New Password',
+                      prefixIcon: const Icon(Icons.lock),
+                      suffixIcon: IconButton(
+                        icon: Icon(obscureNew
+                            ? Icons.visibility_off
+                            : Icons.visibility),
+                        onPressed: () =>
+                            setDialogState(() => obscureNew = !obscureNew),
+                      ),
+                      border: const OutlineInputBorder(),
+                      helperText: 'Minimum 6 characters',
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: confirmCtrl,
+                    obscureText: obscureConfirm,
+                    decoration: InputDecoration(
+                      labelText: 'Confirm New Password',
+                      prefixIcon: const Icon(Icons.lock),
+                      suffixIcon: IconButton(
+                        icon: Icon(obscureConfirm
+                            ? Icons.visibility_off
+                            : Icons.visibility),
+                        onPressed: () => setDialogState(
+                            () => obscureConfirm = !obscureConfirm),
+                      ),
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text("Cancel"),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  final oldPass = oldPasswordCtrl.text.trim();
+                  final newPass = newPasswordCtrl.text.trim();
+                  final confirm = confirmCtrl.text.trim();
+
+                  setDialogState(() => errorMsg = null);
+
+                  if (oldPass.isEmpty || newPass.isEmpty || confirm.isEmpty) {
+                    setDialogState(() => errorMsg = "All fields are required");
+                    return;
+                  }
+
+                  if (newPass != confirm) {
+                    setDialogState(
+                        () => errorMsg = "New passwords do not match");
+                    return;
+                  }
+
+                  if (newPass.length < 6) {
+                    setDialogState(() => errorMsg =
+                        "New password must be at least 6 characters");
+                    return;
+                  }
+
+                  try {
+                    final user = supabase.auth.currentUser;
+                    if (user == null || user.email == null) {
+                      setDialogState(
+                          () => errorMsg = "No authenticated user found");
+                      return;
+                    }
+
+                    // Re-authenticate first
+                    await supabase.auth.signInWithPassword(
+                      email: user.email!,
+                      password: oldPass,
+                    );
+
+                    // Then update password
+                    await supabase.auth.updateUser(
+                      UserAttributes(password: newPass),
+                    );
+
+                    if (!dialogContext.mounted) return;
+                    Navigator.pop(dialogContext);
+
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text("Password changed successfully!"),
+                          backgroundColor: Colors.green,
+                        ),
+                      );
+                    }
+                  } on AuthException catch (e) {
+                    String msg = e.message.toLowerCase();
+
+                    if (msg.contains("invalid login credentials") ||
+                        msg.contains("invalid password")) {
+                      setDialogState(
+                          () => errorMsg = "Current password is incorrect");
+                    } else if (msg.contains("weak password")) {
+                      setDialogState(
+                          () => errorMsg = "New password is too weak");
+                    } else {
+                      setDialogState(() => errorMsg = "Error: ${e.message}");
+                    }
+                  } catch (e) {
+                    setDialogState(
+                        () => errorMsg = "Something went wrong. Try again.");
+                  }
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.green[700],
+                ),
+                child: const Text("Update Password"),
+              ),
+            ],
+          ),
+        );
+      },
+    ).then((_) {
+      oldPasswordCtrl.dispose();
+      newPasswordCtrl.dispose();
+      confirmCtrl.dispose();
+    });
   }
 
   Future<void> _onRefresh() async {
@@ -269,7 +430,7 @@ class _ProfilePageState extends State<ProfilePage> {
               controller: nameController,
               decoration: const InputDecoration(
                 labelText: "Full Name",
-                prefixIcon: Icon(Icons.person),
+                prefixIcon: const Icon(Icons.person),
                 border: OutlineInputBorder(),
               ),
             ),
@@ -570,7 +731,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     ),
                     const SizedBox(height: 70),
 
-                    // Main content with stats, preferences, and settings
+                    // Main content
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 20),
                       child: Column(
@@ -619,7 +780,7 @@ class _ProfilePageState extends State<ProfilePage> {
                             ),
                           ),
 
-                          // Travel Preferences section
+                          // Travel Preferences section (placeholder)
                           Container(
                             width: double.infinity,
                             padding: const EdgeInsets.all(20),
@@ -671,7 +832,7 @@ class _ProfilePageState extends State<ProfilePage> {
                           ),
                           const SizedBox(height: 20),
 
-                          // Settings list with Log Out
+                          // Settings list
                           Container(
                             decoration: BoxDecoration(
                               color: Colors.white,
@@ -707,6 +868,12 @@ class _ProfilePageState extends State<ProfilePage> {
                                   Icons.person_outline,
                                   'Edit Profile',
                                   onTap: _showEditProfileDialog,
+                                ),
+                                const Divider(height: 1),
+                                _buildSettingsItem(
+                                  Icons.password,
+                                  'Change Password',
+                                  onTap: _showChangePasswordDialog,
                                 ),
                                 const Divider(height: 1),
                                 _buildSettingsItem(

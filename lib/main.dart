@@ -14,6 +14,7 @@ import 'screens/admin_users.dart';
 import 'screens/admin_reports.dart';
 import 'screens/admin_onboarding_editor.dart';
 import 'screens/register.dart';
+import 'screens/faq_chat_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();

@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter_application_1/screens/faq_chat_screen.dart'
+    show FaqChatScreen;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:geolocator/geolocator.dart';
 import '../services/supabase_service.dart';
@@ -9,6 +11,11 @@ import 'history_page.dart';
 import 'map_page.dart';
 import 'bucket_list_page.dart';
 import 'profile_page.dart';
+import 'faq_chat_screen.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+
+// Assuming FaqChatScreen is already defined in your project
+// import 'faq_chat_screen.dart';  // ← add this import if not already
 
 // ────────────────────────────────────────────────
 //   Helper: require login for protected features
@@ -76,14 +83,43 @@ class _HomePageState extends State<HomePage> {
         ProfilePage(currentUserId: widget.currentUserId),
       ];
 
+  // Draggable button position
+  Offset _fabOffset = const Offset(20, 100); // initial position (right side)
+
   @override
   Widget build(BuildContext context) {
+    final screenSize = MediaQuery.of(context).size;
+
     return Scaffold(
       backgroundColor: Colors.white,
-      body: IndexedStack(
-        index: _currentIndex,
-        children: _pages,
+
+      // ─── Main content + draggable overlay ────────────────────────────────
+      body: Stack(
+        children: [
+          // All tabs
+          IndexedStack(
+            index: _currentIndex,
+            children: _pages,
+          ),
+
+          // Draggable Help FAB – always visible, movable
+          Positioned(
+            left: _fabOffset.dx.clamp(20.0, screenSize.width - 80),
+            top: _fabOffset.dy.clamp(80.0, screenSize.height - 180),
+            child: Draggable(
+              feedback: _buildHelpFab(isDragging: true),
+              childWhenDragging: const SizedBox.shrink(),
+              child: _buildHelpFab(isDragging: false),
+              onDragEnd: (details) {
+                setState(() {
+                  _fabOffset = details.offset;
+                });
+              },
+            ),
+          ),
+        ],
       ),
+
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _currentIndex,
         type: BottomNavigationBarType.fixed,
@@ -118,6 +154,31 @@ class _HomePageState extends State<HomePage> {
           BottomNavigationBarItem(
               icon: Icon(Icons.person_outline), label: 'Profile'),
         ],
+      ),
+    );
+  }
+
+  Widget _buildHelpFab({required bool isDragging}) {
+    return GestureDetector(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (context) => const FaqChatScreen()),
+        );
+      },
+      child: AnimatedOpacity(
+        opacity: isDragging ? 0.7 : 1.0,
+        duration: const Duration(milliseconds: 200),
+        child: FloatingActionButton(
+          mini: true,
+          backgroundColor: const Color(0xFF1565FF),
+          elevation: isDragging ? 12 : 6,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: const Icon(Icons.help_outline, color: Colors.white),
+          tooltip: 'FAQ & Help',
+          onPressed: () {},
+        ),
       ),
     );
   }
@@ -680,17 +741,63 @@ class _HomeContentState extends State<HomeContent> {
               children: [
                 ClipRRect(
                   borderRadius: BorderRadius.circular(12),
-                  child: Image.network(
-                    data['image_url'] as String? ??
-                        'https://via.placeholder.com/100',
+                  child: SizedBox(
                     width: 100,
                     height: 100,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => Container(
-                      width: 100,
-                      height: 100,
-                      color: Colors.grey[300],
-                      child: const Icon(Icons.image_not_supported),
+                    child: Builder(
+                      builder: (context) {
+                        // 1. Try main image first
+                        String? displayUrl = data['image_url'] as String?;
+
+                        // 2. If main is missing/empty → use first from image_urls array
+                        if (displayUrl == null ||
+                            displayUrl.isEmpty ||
+                            !displayUrl.startsWith('http')) {
+                          final additional = data['image_urls'] as List?;
+                          if (additional != null && additional.isNotEmpty) {
+                            displayUrl = additional.firstWhere(
+                              (url) =>
+                                  url is String &&
+                                  url.isNotEmpty &&
+                                  url.startsWith('http'),
+                              orElse: () => null,
+                            ) as String?;
+                          }
+                        }
+
+                        // 3. Final fallback
+                        displayUrl ??=
+                            'https://via.placeholder.com/100?text=No+Image';
+
+                        return CachedNetworkImage(
+                          imageUrl: displayUrl,
+                          width: 100,
+                          height: 100,
+                          fit: BoxFit.cover,
+                          placeholder: (context, url) => Container(
+                            color: Colors.grey[300],
+                            child: const Center(
+                              child: SizedBox(
+                                width: 36,
+                                height: 36,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                      Colors.blueGrey),
+                                ),
+                              ),
+                            ),
+                          ),
+                          errorWidget: (context, url, error) => Container(
+                            color: Colors.grey[300],
+                            child: const Icon(
+                              Icons.image_not_supported_rounded,
+                              size: 48,
+                              color: Colors.grey,
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ),

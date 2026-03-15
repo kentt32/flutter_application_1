@@ -6,7 +6,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:image_picker_web/image_picker_web.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:http/http.dart' as http;
-import 'package:path/path.dart' as path;
 import '../services/supabase_service.dart';
 
 class AdminDestinationsPage extends StatefulWidget {
@@ -85,22 +84,17 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
   // ─── HELPERS TO DELETE OLD IMAGE ──────────────────────────────────────────
   String? _getStoragePathFromUrl(String? publicUrl) {
     if (publicUrl == null || publicUrl.isEmpty) return null;
-
     final uri = Uri.parse(publicUrl);
     final segments = uri.pathSegments;
-
     final publicIndex = segments.indexOf('public');
     if (publicIndex == -1 || publicIndex + 1 >= segments.length) return null;
-
     return segments.skip(publicIndex + 1).join('/');
   }
 
   Future<void> _deleteOldImage(String? oldUrl) async {
     if (oldUrl == null || oldUrl.isEmpty) return;
-
     final path = _getStoragePathFromUrl(oldUrl);
     if (path == null) return;
-
     try {
       await supabase.storage.from('destination-images').remove([path]);
       debugPrint('Old image deleted: $path');
@@ -111,18 +105,18 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
 
   // ─── IMAGE UPLOAD HELPER – SUPPORTS MOBILE & WEB ──────────────────────────
   Future<String?> _uploadImage(
-      dynamic imageInput, String destinationName) async {
+      dynamic imageInput, String destinationName, int index) async {
     try {
       final safeName = destinationName
           .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')
           .toLowerCase();
-      final fileName = '${DateTime.now().millisecondsSinceEpoch}_$safeName.jpg';
+      final fileName =
+          '${DateTime.now().millisecondsSinceEpoch}_${safeName}_$index.jpg';
       final storagePath = 'destination-images/$fileName';
 
       String? publicUrl;
 
       if (kIsWeb) {
-        // Web: imageInput is Uint8List
         final Uint8List? bytes = imageInput as Uint8List?;
         if (bytes == null || bytes.isEmpty) return null;
 
@@ -134,21 +128,16 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
         request.headers['Authorization'] = 'Bearer $supabaseAnonKey';
         request.headers['apikey'] = supabaseAnonKey;
 
-        request.files.add(http.MultipartFile.fromBytes(
-          'file',
-          bytes,
-          filename: fileName,
-        ));
+        request.files.add(
+            http.MultipartFile.fromBytes('file', bytes, filename: fileName));
 
         final response = await request.send();
-
         if (response.statusCode == 200) {
           publicUrl = '$supabaseUrl/storage/v1/object/public/$storagePath';
         } else {
           throw Exception('Web upload failed: ${response.reasonPhrase}');
         }
       } else {
-        // Mobile: imageInput is File
         final File imageFile = imageInput as File;
         await supabase.storage
             .from('destination-images')
@@ -160,7 +149,7 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
 
       return publicUrl;
     } catch (e) {
-      debugPrint('Upload error: $e');
+      debugPrint('Upload error (index $index): $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -224,9 +213,8 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               decoration: BoxDecoration(
-                color: const Color(0xFFF4F7FE),
-                borderRadius: BorderRadius.circular(8),
-              ),
+                  color: const Color(0xFFF4F7FE),
+                  borderRadius: BorderRadius.circular(8)),
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String?>(
                   isExpanded: true,
@@ -235,9 +223,9 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
                       const Icon(Icons.keyboard_arrow_down, color: Colors.grey),
                   items: items.map((String value) {
                     return DropdownMenuItem<String?>(
-                      value: value,
-                      child: Text(value, style: const TextStyle(fontSize: 14)),
-                    );
+                        value: value,
+                        child:
+                            Text(value, style: const TextStyle(fontSize: 14)));
                   }).toList(),
                   onChanged: (val) {
                     setInnerState(() => currentValue = val);
@@ -249,6 +237,64 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
           ],
         );
       },
+    );
+  }
+
+  // ─── MULTIPLE IMAGE PICKER WIDGET ─────────────────────────────────────────
+  Widget _buildImageSlots({
+    required List<String?> imageUrls,
+    required List<dynamic> selectedImages,
+    required List<bool> uploading,
+    required Function(int) onPickImage,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Destination Images (up to 3)',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+        const SizedBox(height: 12),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: List.generate(3, (index) {
+            return GestureDetector(
+              onTap: () => onPickImage(index),
+              child: Container(
+                width: 100,
+                height: 100,
+                decoration: BoxDecoration(
+                  color: Colors.grey[200],
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.grey.shade400),
+                ),
+                child: uploading[index]
+                    ? const Center(
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : imageUrls[index] != null
+                        ? ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Image.network(imageUrls[index]!,
+                                fit: BoxFit.cover),
+                          )
+                        : selectedImages[index] != null
+                            ? ClipRRect(
+                                borderRadius: BorderRadius.circular(12),
+                                child: kIsWeb
+                                    ? Image.memory(
+                                        selectedImages[index] as Uint8List,
+                                        fit: BoxFit.cover)
+                                    : Image.file(selectedImages[index] as File,
+                                        fit: BoxFit.cover),
+                              )
+                            : const Icon(Icons.add_photo_alternate,
+                                color: Colors.grey, size: 36),
+              ),
+            );
+          }),
+        ),
+        const SizedBox(height: 8),
+        const Text('Tap any slot to upload / replace image',
+            style: TextStyle(fontSize: 12, color: Colors.grey)),
+      ],
     );
   }
 
@@ -265,9 +311,9 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
     final latController = TextEditingController();
     final lngController = TextEditingController();
 
-    dynamic _selectedImage; // File on mobile, Uint8List on web
-    String? _imagePreviewUrl;
-    bool _isUploading = false;
+    List<String?> _imageUrls = List.filled(3, null);
+    List<dynamic> _selectedImages = List.filled(3, null);
+    List<bool> _uploading = List.filled(3, false);
     String? selectedCategory =
         _availableCategories.isNotEmpty ? _availableCategories.first : null;
 
@@ -292,100 +338,44 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
                       setDialogState(() => selectedCategory = val),
                 ),
                 const SizedBox(height: 24),
-                const Text('Main Image',
-                    style:
-                        TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                const SizedBox(height: 8),
-                GestureDetector(
-                  onTap: () async {
+
+                // ── 3 Image Slots ────────────────────────────────────────
+                _buildImageSlots(
+                  imageUrls: _imageUrls,
+                  selectedImages: _selectedImages,
+                  uploading: _uploading,
+                  onPickImage: (index) async {
+                    dynamic picked;
                     if (kIsWeb) {
-                      // Web
-                      final Uint8List? picked =
-                          await ImagePickerWeb.getImageAsBytes();
-                      if (picked == null || picked.isEmpty) return;
-
-                      setDialogState(() {
-                        _selectedImage = picked;
-                        _isUploading = true;
-                      });
-
-                      final name = nameController.text.trim().isNotEmpty
-                          ? nameController.text.trim()
-                          : 'temp_${DateTime.now().millisecondsSinceEpoch}';
-
-                      final uploadedUrl = await _uploadImage(picked, name);
-
-                      setDialogState(() {
-                        _imagePreviewUrl = uploadedUrl;
-                        _isUploading = false;
-                      });
+                      picked = await ImagePickerWeb.getImageAsBytes();
                     } else {
-                      // Mobile - your original code
-                      final XFile? picked =
+                      final XFile? file =
                           await _picker.pickImage(source: ImageSource.gallery);
-                      if (picked == null) return;
-
-                      setDialogState(() {
-                        _selectedImage = File(picked.path);
-                        _isUploading = true;
-                      });
-
-                      final name = nameController.text.trim().isNotEmpty
-                          ? nameController.text.trim()
-                          : 'temp_${DateTime.now().millisecondsSinceEpoch}';
-
-                      final uploadedUrl =
-                          await _uploadImage(File(picked.path), name);
-
-                      setDialogState(() {
-                        _imagePreviewUrl = uploadedUrl;
-                        _isUploading = false;
-                      });
+                      if (file == null) return;
+                      picked = File(file.path);
                     }
+
+                    if (picked == null) return;
+
+                    setDialogState(() {
+                      _selectedImages[index] = picked;
+                      _uploading[index] = true;
+                    });
+
+                    final name = nameController.text.trim().isNotEmpty
+                        ? nameController.text.trim()
+                        : 'temp_${DateTime.now().millisecondsSinceEpoch}';
+
+                    final uploadedUrl = await _uploadImage(picked, name, index);
+
+                    setDialogState(() {
+                      _imageUrls[index] = uploadedUrl;
+                      _uploading[index] = false;
+                    });
                   },
-                  child: Container(
-                    height: 160,
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      color: Colors.grey[200],
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.grey.shade400),
-                    ),
-                    child: _isUploading
-                        ? const Center(child: CircularProgressIndicator())
-                        : _imagePreviewUrl != null
-                            ? ClipRRect(
-                                borderRadius: BorderRadius.circular(12),
-                                child: kIsWeb && _selectedImage is Uint8List
-                                    ? Image.memory(_selectedImage as Uint8List,
-                                        fit: BoxFit.cover)
-                                    : Image.network(
-                                        _imagePreviewUrl!,
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) =>
-                                            const Icon(Icons.broken_image,
-                                                size: 60, color: Colors.grey),
-                                      ),
-                              )
-                            : (_selectedImage != null && !kIsWeb)
-                                ? ClipRRect(
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: Image.file(_selectedImage as File,
-                                        fit: BoxFit.cover),
-                                  )
-                                : const Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(Icons.add_photo_alternate,
-                                          size: 48, color: Colors.grey),
-                                      SizedBox(height: 8),
-                                      Text('Tap to upload image',
-                                          style: TextStyle(color: Colors.grey)),
-                                    ],
-                                  ),
-                  ),
                 ),
-                const SizedBox(height: 16),
+
+                const SizedBox(height: 24),
                 _buildLabelAndField('Description', 'Short description...',
                     maxLines: 3, controller: descController),
                 const SizedBox(height: 16),
@@ -451,10 +441,13 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
                 double? longitude =
                     lngText.isNotEmpty ? double.tryParse(lngText) : null;
 
+                // Filter out null urls
+                final imageUrls = _imageUrls.whereType<String>().toList();
+
                 final newDest = {
                   'name': name,
                   'category': selectedCategory,
-                  'image_url': _imagePreviewUrl,
+                  'image_urls': imageUrls, // ← array
                   'description': descController.text.trim(),
                   'attractions': attractionsController.text.trim(),
                   'activities': activitiesController.text.trim(),
@@ -515,10 +508,18 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
     final lngController =
         TextEditingController(text: data['longitude']?.toString() ?? '');
 
-    dynamic _newSelectedImage; // File on mobile, Uint8List on web
-    String? _imagePreviewUrl = data['image_url'];
-    String? _oldImageUrl = data['image_url'];
-    bool _isUploading = false;
+    List<String?> _imageUrls = List<String?>.from(data['image_urls'] ?? [])
+                .length >=
+            3
+        ? List<String?>.from(data['image_urls']).sublist(0, 3)
+        : List<String?>.filled(3, null)
+      ..replaceRange(0, data['image_urls']?.length ?? 0, data['image_urls']);
+
+    List<dynamic> _selectedImages = List.filled(3, null);
+    List<bool> _uploading = List.filled(3, false);
+    List<String?> _oldImageUrls =
+        List<String?>.from(_imageUrls); // for deletion tracking
+
     String? selectedCategory = data['category'];
     if (selectedCategory == null ||
         !_availableCategories.contains(selectedCategory)) {
@@ -547,130 +548,65 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
                       setDialogState(() => selectedCategory = val),
                 ),
                 const SizedBox(height: 24),
-                const Text('Main Image',
-                    style:
-                        TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                const SizedBox(height: 8),
-                GestureDetector(
-                  onTap: () async {
+
+                // ── 3 Image Slots ────────────────────────────────────────
+                _buildImageSlots(
+                  imageUrls: _imageUrls,
+                  selectedImages: _selectedImages,
+                  uploading: _uploading,
+                  onPickImage: (index) async {
+                    dynamic picked;
                     if (kIsWeb) {
-                      final Uint8List? picked =
-                          await ImagePickerWeb.getImageAsBytes();
-                      if (picked == null || picked.isEmpty) return;
-
-                      setDialogState(() {
-                        _newSelectedImage = picked;
-                        _isUploading = true;
-                      });
-
-                      final name = nameController.text.trim().isNotEmpty
-                          ? nameController.text.trim()
-                          : data['name'] ??
-                              'edit_${DateTime.now().millisecondsSinceEpoch}';
-
-                      final uploadedUrl = await _uploadImage(picked, name);
-
-                      setDialogState(() {
-                        _imagePreviewUrl = uploadedUrl;
-                        _isUploading = false;
-                      });
+                      picked = await ImagePickerWeb.getImageAsBytes();
                     } else {
-                      final XFile? picked =
+                      final XFile? file =
                           await _picker.pickImage(source: ImageSource.gallery);
-                      if (picked == null) return;
-
-                      setDialogState(() {
-                        _newSelectedImage = File(picked.path);
-                        _isUploading = true;
-                      });
-
-                      final name = nameController.text.trim().isNotEmpty
-                          ? nameController.text.trim()
-                          : data['name'] ??
-                              'edit_${DateTime.now().millisecondsSinceEpoch}';
-
-                      final uploadedUrl =
-                          await _uploadImage(File(picked.path), name);
-
-                      setDialogState(() {
-                        _imagePreviewUrl = uploadedUrl;
-                        _isUploading = false;
-                      });
+                      if (file == null) return;
+                      picked = File(file.path);
                     }
+
+                    if (picked == null) return;
+
+                    setDialogState(() {
+                      _selectedImages[index] = picked;
+                      _uploading[index] = true;
+                    });
+
+                    final name = nameController.text.trim().isNotEmpty
+                        ? nameController.text.trim()
+                        : (data['name'] ?? 'edit');
+
+                    final uploadedUrl = await _uploadImage(picked, name, index);
+
+                    setDialogState(() {
+                      _imageUrls[index] = uploadedUrl;
+                      _uploading[index] = false;
+                    });
                   },
-                  child: Container(
-                    height: 180,
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      color: Colors.grey[200],
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.grey.shade400),
-                    ),
-                    child: _isUploading
-                        ? const Center(child: CircularProgressIndicator())
-                        : _imagePreviewUrl != null
-                            ? ClipRRect(
-                                borderRadius: BorderRadius.circular(12),
-                                child: kIsWeb && _newSelectedImage is Uint8List
-                                    ? Image.memory(
-                                        _newSelectedImage as Uint8List,
-                                        fit: BoxFit.cover)
-                                    : Image.network(
-                                        _imagePreviewUrl!,
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) =>
-                                            const Icon(Icons.broken_image,
-                                                size: 60, color: Colors.grey),
-                                      ),
-                              )
-                            : (_newSelectedImage != null && !kIsWeb)
-                                ? ClipRRect(
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: Image.file(_newSelectedImage as File,
-                                        fit: BoxFit.cover),
-                                  )
-                                : const Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(Icons.add_photo_alternate,
-                                          size: 48, color: Colors.grey),
-                                      SizedBox(height: 8),
-                                      Text('Tap to upload new image',
-                                          style: TextStyle(color: Colors.grey)),
-                                    ],
-                                  ),
-                  ),
                 ),
-                if (_imagePreviewUrl != null && _newSelectedImage == null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text('Current image will be kept unless replaced.',
-                        style:
-                            TextStyle(fontSize: 12, color: Colors.grey[600])),
-                  ),
-                const SizedBox(height: 16),
+
+                const SizedBox(height: 24),
                 _buildLabelAndField('Description', 'Short description...',
                     maxLines: 3, controller: descController),
                 const SizedBox(height: 16),
-                _buildLabelAndField(
-                    'Attractions', 'e.g. Natural pool, Rock formations',
+                _buildLabelAndField('Attractions', 'e.g. Hiking, Swimming',
                     maxLines: 2, controller: attractionsController),
                 const SizedBox(height: 16),
-                _buildLabelAndField('Activities', 'e.g. Swimming, Trekking',
+                _buildLabelAndField(
+                    'Activities', 'e.g. Trekking, Bird Watching',
                     maxLines: 2, controller: activitiesController),
                 const SizedBox(height: 16),
                 _buildLabelAndField(
-                    'Nearby Accommodations', 'e.g. Homestays ₱800–₱2000',
+                    'Nearby Accommodations', 'e.g. Hotels, Guesthouses',
                     maxLines: 2, controller: accommodationController),
                 const SizedBox(height: 16),
-                _buildLabelAndField('Price Range', '₱50 – ₱500',
+                _buildLabelAndField('Price Range', 'e.g. ₱ 50-₱ 100',
                     controller: priceController),
                 const SizedBox(height: 16),
-                _buildLabelAndField(
-                    'Location', 'Cagayan de Oro City, Jasaan, etc.',
+                _buildLabelAndField('Location', 'e.g. Cagayan de Oro City',
                     controller: locationController),
                 const SizedBox(height: 16),
-                _buildLabelAndField('Travel Time from CDO', '45 mins – 1 hour',
+                _buildLabelAndField('Travel Time from CDO', 'e.g. 2 hours',
                     controller: timeController),
                 const SizedBox(height: 24),
                 const Text('Location Coordinates (Manual)',
@@ -680,11 +616,11 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
                 Row(
                   children: [
                     Expanded(
-                        child: _buildLabelAndField('Latitude', 'e.g. 8.4772',
+                        child: _buildLabelAndField('Latitude', 'e.g. 8.45',
                             controller: latController)),
                     const SizedBox(width: 8),
                     Expanded(
-                        child: _buildLabelAndField('Longitude', 'e.g. 124.6478',
+                        child: _buildLabelAndField('Longitude', 'e.g. 124.63',
                             controller: lngController)),
                   ],
                 ),
@@ -700,7 +636,7 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
                 final updates = {
                   'name': nameController.text.trim(),
                   'category': selectedCategory,
-                  'image_url': _imagePreviewUrl,
+                  'image_urls': _imageUrls.whereType<String>().toList(),
                   'description': descController.text.trim(),
                   'attractions': attractionsController.text.trim(),
                   'activities': activitiesController.text.trim(),
@@ -708,17 +644,18 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
                   'price_range': priceController.text.trim(),
                   'location': locationController.text.trim(),
                   'travel_time': timeController.text.trim(),
-                  'status': data['status'] ?? 'active',
                   'latitude': double.tryParse(latController.text.trim()),
                   'longitude': double.tryParse(lngController.text.trim()),
+                  'status': data['status'] ?? 'active',
                 };
 
                 try {
-                  if (_newSelectedImage != null &&
-                      _oldImageUrl != null &&
-                      _imagePreviewUrl != null &&
-                      _imagePreviewUrl != _oldImageUrl) {
-                    await _deleteOldImage(_oldImageUrl);
+                  // Delete replaced/old images
+                  for (int i = 0; i < 3; i++) {
+                    if (_imageUrls[i] != _oldImageUrls[i] &&
+                        _oldImageUrls[i] != null) {
+                      await _deleteOldImage(_oldImageUrls[i]);
+                    }
                   }
 
                   await _service.updateDestination(
@@ -760,6 +697,12 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
           TextButton(
             onPressed: () async {
               try {
+                // Optional: delete all associated images
+                final imageUrls = List<String>.from(data['image_urls'] ?? []);
+                for (final url in imageUrls) {
+                  await _deleteOldImage(url);
+                }
+
                 await _service.deleteDestination(data['id']);
                 await _loadDestinations();
                 Navigator.pop(ctx);
@@ -772,8 +715,7 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
                 Navigator.pop(ctx);
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                      content: Text(
-                          'Cannot delete: $e\n(possibly used in user plans)'),
+                      content: Text('Cannot delete: $e'),
                       backgroundColor: Colors.red),
                 );
               }
@@ -822,7 +764,7 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
                         BoxShadow(
                             color: Colors.grey.withOpacity(0.1),
                             blurRadius: 20,
-                            offset: const Offset(0, 5)),
+                            offset: const Offset(0, 5))
                       ],
                     ),
                     padding: const EdgeInsets.all(20),
@@ -838,18 +780,14 @@ class _AdminDestinationsPageState extends State<AdminDestinationsPage> {
                                 Icon(Icons.location_off,
                                     size: 80, color: Colors.grey[400]),
                                 const SizedBox(height: 16),
-                                Text(
-                                  "No destinations yet",
-                                  style: TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.grey[700]),
-                                ),
+                                Text("No destinations yet",
+                                    style: TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.grey[700])),
                                 const SizedBox(height: 8),
-                                Text(
-                                  "Click '+' to add your first destination",
-                                  style: TextStyle(color: Colors.grey[600]),
-                                ),
+                                Text("Click '+' to add your first destination",
+                                    style: TextStyle(color: Colors.grey[600])),
                               ],
                             ),
                           )

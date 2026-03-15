@@ -1,5 +1,5 @@
-//image addition
 import 'dart:async';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_rating_bar/flutter_rating_bar.dart';
 import 'package:geolocator/geolocator.dart';
@@ -45,6 +45,35 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
 
   bool _showAllReviews = false;
 
+  // ─── For manual image swiping ─────────────────────────────────────────────
+  final PageController _pageController = PageController();
+
+  List<String> get images {
+    final mainUrl = widget.destination['image_url'] as String?;
+    final additionalUrls = widget.destination['image_urls'] as List?;
+
+    final List<String> all = [];
+
+    // 1. Main image FIRST (if valid)
+    if (mainUrl != null && mainUrl.isNotEmpty && mainUrl.startsWith('http')) {
+      all.add(mainUrl);
+    }
+
+    // 2. Then additional images
+    if (additionalUrls != null) {
+      all.addAll(
+        (additionalUrls.cast<String>())
+            .where((url) => url.isNotEmpty && url.startsWith('http'))
+            .toList(),
+      );
+    }
+
+    // Remove duplicates and return
+    return all.toSet().toList();
+  }
+
+  int _currentPage = 0;
+
   @override
   void initState() {
     super.initState();
@@ -62,12 +91,23 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
             _loadCommentsAndRating();
           });
     }
+
+    // Listen to page changes to update dot indicator
+    _pageController.addListener(() {
+      if (mounted) {
+        final newPage = _pageController.page?.round() ?? 0;
+        if (newPage != _currentPage) {
+          setState(() => _currentPage = newPage);
+        }
+      }
+    });
   }
 
   @override
   void dispose() {
     _commentController.dispose();
     _commentSubscription?.cancel();
+    _pageController.dispose();
     super.dispose();
   }
 
@@ -325,16 +365,6 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
     final accommodation =
         dest['accommodation'] as String? ?? 'No accommodation information.';
 
-    final mainImage = dest['image_url'] as String? ??
-        'https://via.placeholder.com/800x400?text=No+Image';
-    final additionalImages =
-        (dest['additional_images'] as List?)?.cast<String>() ?? <String>[];
-
-    // Combine main + additional images, filter out empty/invalid
-    final allImages = [mainImage, ...additionalImages]
-        .where((url) => url.isNotEmpty && url.startsWith('http'))
-        .toList();
-
     final bool isLoggedIn = widget.currentUserId != null;
 
     return Scaffold(
@@ -346,37 +376,96 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
             floating: false,
             pinned: true,
             flexibleSpace: FlexibleSpaceBar(
-              background: allImages.isNotEmpty
-                  ? ListView(
-                      scrollDirection: Axis.horizontal,
-                      children: allImages.map((url) {
-                        return SizedBox(
-                          width: MediaQuery.of(context).size.width,
-                          child: Image.network(
-                            url,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => Container(
-                              color: Colors.grey[300],
-                              child: const Icon(Icons.image_not_supported,
-                                  size: 80, color: Colors.grey),
+              background: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // ─── Manual swipeable image carousel with caching ───────────
+                  if (images.isNotEmpty)
+                    PageView.builder(
+                      controller: _pageController,
+                      itemCount: images.length,
+                      itemBuilder: (context, index) {
+                        return CachedNetworkImage(
+                          imageUrl: images[index],
+                          fit: BoxFit.cover,
+                          placeholder: (context, url) => Container(
+                            color: Colors.grey[800],
+                            child: const Center(
+                              child: CircularProgressIndicator(
+                                  color: Colors.white70),
+                            ),
+                          ),
+                          errorWidget: (context, url, error) => Container(
+                            color: Colors.grey[800],
+                            child: const Center(
+                              child: Icon(
+                                Icons.broken_image,
+                                size: 80,
+                                color: Colors.white70,
+                              ),
                             ),
                           ),
                         );
-                      }).toList(),
+                      },
                     )
-                  : Container(
-                      color: Colors.grey[300],
-                      child: const Center(
-                        child: Icon(Icons.image_not_supported,
-                            size: 80, color: Colors.grey),
+                  else
+                    Container(color: Colors.grey[300]),
+
+                  // Gradient overlay
+                  Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.black.withOpacity(0.1),
+                          Colors.black.withOpacity(0.65),
+                        ],
+                        stops: const [0.0, 1.0],
                       ),
                     ),
+                  ),
+
+                  // ─── Dots indicator (bottom center) ────────────────────────────────
+                  if (images.length > 1)
+                    Positioned(
+                      bottom: 16,
+                      left: 0,
+                      right: 0,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: List.generate(images.length, (index) {
+                          return AnimatedContainer(
+                            duration: const Duration(milliseconds: 300),
+                            margin: const EdgeInsets.symmetric(horizontal: 5),
+                            width: index == _currentPage ? 14 : 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: index == _currentPage
+                                  ? Colors.white
+                                  : Colors.white.withOpacity(0.5),
+                              borderRadius: BorderRadius.circular(12),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withOpacity(0.3),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                      ),
+                    ),
+                ],
+              ),
             ),
             leading: IconButton(
               icon: const Icon(Icons.arrow_back, color: Colors.white),
               onPressed: () => Navigator.pop(context),
             ),
           ),
+          // ─── All the rest of your content remains exactly the same ────────
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -737,20 +826,10 @@ class _DestinationDetailPageState extends State<DestinationDetailPage> {
   }
 }
 
-// Mask username like "J...h"
+// Mask username helper (unchanged)
 String _maskUsername(String? fullName) {
-  if (fullName == null || fullName.trim().isEmpty) {
-    return 'Traveler';
-  }
-
+  if (fullName == null || fullName.trim().isEmpty) return 'Traveler';
   final name = fullName.trim();
-
-  if (name.length <= 3) {
-    return name;
-  }
-
-  final first = name[0];
-  final last = name[name.length - 1];
-
-  return '$first...$last';
+  if (name.length <= 3) return name;
+  return '${name[0]}...${name[name.length - 1]}';
 }

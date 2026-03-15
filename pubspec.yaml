@@ -28,9 +28,10 @@ dependencies:
   connectivity_plus: ^7.0.0         
   fluttertoast: ^9.0.0
   image_picker: ^1.0.0 
-  image_picker_web: ^4.0.0        # for picking images from gallery/camera
+  image_picker_web: ^4.0.0 # comment ni choi ayg kalimot
   path: ^1.8.0                  # for file paths
   mime: ^2.0.0
+  cached_network_image: ^3.4.1
 
 dev_dependencies:
   flutter_test:

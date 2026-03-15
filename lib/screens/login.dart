@@ -107,7 +107,8 @@ class _LoginPageState extends State<LoginPage> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Login failed: ${e.toString().split('\n').first}'),
+          content: Text(
+              'Login failed! Please check your credentials and try again.'),
           backgroundColor: Colors.red,
         ),
       );
@@ -132,8 +133,8 @@ class _LoginPageState extends State<LoginPage> {
         children: [
           // Background - scenic tourism image
           Positioned.fill(
-            child: Image.asset(
-              'assets/images/login.jpg', // beautiful beach / nature
+            child: Image.network(
+              'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=2073&auto=format&fit=crop', // beautiful beach / nature
               fit: BoxFit.cover,
               color: Colors.black.withOpacity(0.45),
               colorBlendMode: BlendMode.darken,
@@ -191,8 +192,7 @@ class _LoginPageState extends State<LoginPage> {
 
                     const SizedBox(height: 8),
                     Text(
-                      'Journey Through the Beauty of Misamis Oriental',
-                      textAlign: TextAlign.center,
+                      'Discover the Beauty of Misamis Oriental',
                       style: GoogleFonts.poppins(
                         fontSize: 17,
                         color: Colors.white.withOpacity(0.85),
@@ -204,7 +204,7 @@ class _LoginPageState extends State<LoginPage> {
 
                     // Login Card
                     Container(
-                      padding: const EdgeInsets.all(25),
+                      padding: const EdgeInsets.all(32),
                       decoration: BoxDecoration(
                         color: Colors.white.withOpacity(0.92),
                         borderRadius: BorderRadius.circular(24),
@@ -220,8 +220,7 @@ class _LoginPageState extends State<LoginPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Welcome Back Traveler!',
-                            textAlign: TextAlign.center,
+                            'Welcome Back, Traveler!',
                             style: GoogleFonts.poppins(
                               fontSize: 26,
                               fontWeight: FontWeight.w700,

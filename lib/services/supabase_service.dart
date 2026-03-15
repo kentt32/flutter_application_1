@@ -99,6 +99,7 @@ class SupabaseService {
     await client.from('destinations').insert(data);
   }
 
+// Example update with images
   Future<void> updateDestination(
       String id, Map<String, dynamic> updates) async {
     await client.from('destinations').update(updates).eq('id', id);
